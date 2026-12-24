@@ -33,7 +33,7 @@ jobs:
           node-version: 22
 
       - name: Run tests
-        run: node --test test/
+        run: node --test 'test/**/*.test.cjs'
 
       - name: Check deploy configuration
         env:
