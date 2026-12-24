@@ -52,7 +52,7 @@ function processReceipts() {
     } while (pageToken && messages.length < 25 && Date.now() < deadline);
     console.info(`Allowed senders: ${[...senders].join(', ')}. Found ${messages.length} new receipt email(s).`);
     if (!messages.length) explainMissingReceipts_(senders);
-    let failures = 0;
+    const failures = [];
     let imported = 0;
     const years = new Map();
     const folders = new Map();
@@ -67,13 +67,16 @@ function processReceipts() {
           console.info(`${result.added ? 'Imported' : 'Already recorded'}: ${result.date} ${result.provider}, tab ${result.year}, ${result.url}`);
         }
       } catch (error) {
-        failures++;
-        if (error instanceof ReceiptLayoutError || error instanceof ReceiptInputError) console.error(error.message);
-        console.error('Receipt email failed to import; it remains eligible for retry. Gmail message ID: ' + id);
+        const expected = error instanceof ReceiptLayoutError || error instanceof ReceiptInputError;
+        failures.push(error.message);
+        console.error(`Email ${id} was not imported and will be retried: ${error.message}`);
+        if (!expected) console.error(error.stack);
       }
     }
-    console.info(`Done: ${imported} imported, ${failures} failed.`);
-    if (failures) throw new Error(`${failures} receipt email(s) failed. See the execution log for message IDs.`);
+    console.info(`Done: ${imported} imported, ${failures.length} failed.`);
+    if (failures.length) {
+      throw new Error(`${failures.length} receipt email(s) failed: ${[...new Set(failures)].join(' | ')}`);
+    }
   });
 }
 
