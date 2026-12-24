@@ -91,6 +91,9 @@ function openReceiptTab_(book, year) {
   } else if (additions.length) {
     sheet.getRange(headerRow, headers.length + 1, 1, additions.length).setValues([additions]);
   }
+  // The who column is plain text, so remove any dropdown, including one copied from the Template tab.
+  const rowsBelow = sheet.getMaxRows() - headerRow;
+  if (rowsBelow > 0) sheet.getRange(headerRow + 1, columns.who + 1, rowsBelow, 1).clearDataValidations();
   // Receipt links identify rows that were already imported, so retries never add duplicates.
   const count = sheet.getLastRow() - headerRow;
   const imported = new Set(count > 0
