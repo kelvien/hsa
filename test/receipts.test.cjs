@@ -20,19 +20,10 @@ function load(globals = {}) {
 
 const fakeSpreadsheetApp = {
   flush: () => {},
-  newDataValidation: () => ({
-    requireValueInList(values) { this.values = values; return this; },
-    build() { return dropdown(this.values); },
-  }),
-  DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE' },
 };
 
-function dropdown(values) {
-  return { getCriteriaType: () => 'VALUE_IN_LIST', getCriteriaValues: () => [values] };
-}
-
-function fakeBook(tabs, validations = {}) {
-  const sheets = new Map(Object.entries(tabs).map(([name, data]) => [name, fakeSheet(name, data, validations[name])]));
+function fakeBook(tabs) {
+  const sheets = new Map(Object.entries(tabs).map(([name, data]) => [name, fakeSheet(name, data)]));
   const book = {
     inserted: [],
     getSheetByName: name => sheets.get(name) || null,
@@ -41,7 +32,6 @@ function fakeBook(tabs, validations = {}) {
     insertSheet: (name, index, { template } = {}) => {
       assert.equal(sheets.has(name), false);
       const sheet = fakeSheet(name, template ? template.data.map(row => [...row]) : []);
-      if (template) template.validated.forEach((rule, row) => sheet.validated.set(row, rule));
       sheets.set(name, sheet);
       book.inserted.push({ name, index, template: template?.getName() });
       return sheet;
@@ -50,9 +40,7 @@ function fakeBook(tabs, validations = {}) {
   return book;
 }
 
-// validation applies to existing data rows only, like a dropdown that was set on a fixed range.
-function fakeSheet(name, data, validation = null) {
-  const validated = new Map(validation ? data.slice(1).map((_, index) => [index + 2, validation]) : []);
+function fakeSheet(name, data) {
   function values(row, column, rows, columns) {
     return Array.from({ length: rows }, (_, r) => Array.from(
       { length: columns }, (_, c) => data[row + r - 1]?.[column + c - 1] ?? ''
@@ -60,7 +48,6 @@ function fakeSheet(name, data, validation = null) {
   }
   return {
     data,
-    validated,
     getName: () => name,
     getLastRow: () => data.length,
     getLastColumn: () => Math.max(0, ...data.map(row => row.length)),
@@ -68,12 +55,6 @@ function fakeSheet(name, data, validation = null) {
     setFrozenRows: () => {},
     appendRow: row => data.push([...row]),
     getRange: (row, column, rows, columns) => ({
-      getDataValidations: () => Array.from({ length: rows }, (_, r) => [validated.get(row + r) || null]),
-      setDataValidation: rule => { assert.equal(column, 2); validated.set(row, rule); },
-      setDataValidations: rules => {
-        assert.equal(column, 2);
-        rules.forEach(([rule], r) => validated.set(row + r, rule));
-      },
       getValues: () => values(row, column, rows, columns),
       getDisplayValues: () => values(row, column, rows, columns)
         .map(row => row.map(cell => String(cell).replace(/^'/, ''))),
@@ -92,7 +73,7 @@ test('reads the receipt date, who, provider, description, cost and optional note
     'Cost: $1,200.25\r\nNotes: paid with HSA card\r\n'
   );
   assert.equal(result.date, '2026-03-07');
-  assert.equal(result.who, 'sam');
+  assert.equal(result.who, 'Sam');
   assert.equal(result.provider, 'Bright Smiles Dental');
   assert.equal(result.amount, 1200.25);
   assert.equal(result.description, 'Dental exam: follow-up');
@@ -158,7 +139,7 @@ test('prefers plain text and supports HTML-only Gmail messages', () => {
   assert.equal(htmlResult.description, 'Exam & X-rays');
   assert.equal(htmlResult.amount, 45.5);
   const plainResult = parseReceiptEmail_(receiptMessageText_({ payload: { parts: [attachment, html, plain] } }));
-  assert.equal(plainResult.who, 'alex');
+  assert.equal(plainResult.who, 'Alex');
   assert.equal(plainResult.amount, 23);
 });
 
@@ -198,7 +179,7 @@ test('fills your existing columns in order and recognizes already imported recei
   const tab = openReceiptTab_(book, '2026');
   assert.equal(tab.imported.has('old-file'), true);
   appendReceipt_(tab, 'new-file', 'https://drive.google.com/file/d/new-file/view', {
-    date: '2026-03-07', who: 'alex', provider: 'Bright Smiles', description: 'Dental exam', amount: 80, notes: 'Cleaning',
+    date: '2026-03-07', who: 'Alex', provider: 'Bright Smiles', description: 'Dental exam', amount: 80, notes: 'Cleaning',
   });
   const [headers, existing, inserted] = tab.sheet.data;
   assert.deepEqual(headers, headings);
@@ -211,74 +192,36 @@ test('fills your existing columns in order and recognizes already imported recei
   assert.equal(openReceiptTab_(book, '2026').imported.has('new-file'), true);
 });
 
-test('writes the exact dropdown entry for who, regardless of case in the email', () => {
-  const { openReceiptTab_, appendReceipt_ } = load();
+test('writes who as plain text, spelled as in RECEIPT_PEOPLE whatever the email case', () => {
+  const { parseReceiptEmail_, openReceiptTab_, appendReceipt_ } = load();
   const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
-  const rule = dropdown(['ALEX', 'Sam']);
-  const prior = ['2026-01-02', 'Sam', 'Old', 'Clinic', 5, '', 'https://drive.google.com/file/d/old/view'];
-  const book = fakeBook({ '2026': [headings, prior] }, { '2026': rule });
-  const tab = openReceiptTab_(book, '2026');
-  const fields = who => ({ date: '2026-03-07', who, provider: 'Clinic', description: 'Exam', amount: 1, notes: '' });
-  appendReceipt_(tab, 'a', 'link-a', fields('alex'));
-  appendReceipt_(tab, 'b', 'link-b', fields('sam'));
-  assert.deepEqual(tab.sheet.data.slice(2).map(row => row[1]), ['ALEX', 'Sam']);
-  assert.equal(tab.sheet.validated.get(3), rule);
-  assert.equal(tab.sheet.validated.get(4), rule);
-});
-
-test('adds the who dropdown to earlier rows that lack one', () => {
-  const { openReceiptTab_ } = load();
-  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
-  const rule = dropdown(['Alex', 'Sam']);
-  const sheet = fakeSheet('2026', [
-    headings,
-    ['2026-01-01', 'Sam', 'Old', 'Clinic', 5, '', 'link-1'],
-    ['2026-02-01', 'Alex', 'Old', 'Clinic', 5, '', 'link-2'],
-  ]);
-  sheet.validated.set(3, rule);
-  openReceiptTab_({ getSheetByName: () => sheet, getSheets: () => [sheet], getSpreadsheetTimeZone: () => 'UTC' }, '2026');
-  assert.equal(sheet.validated.get(2), rule);
-  assert.equal(sheet.validated.get(3), rule);
-});
-
-test('gives new rows a who dropdown in a new year tab', () => {
-  const { openReceiptTab_, appendReceipt_ } = load();
-  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
-  const fields = { date: '2027-01-05', who: 'sam', provider: 'Clinic', description: 'Exam', amount: 1, notes: '' };
-  const prior = ['2026-12-01', 'Sam', 'Old', 'Clinic', 5, '', 'link'];
-  const lastYear = dropdown(['Alex', 'SAM']);
-
-  const fromLastYear = openReceiptTab_(fakeBook({ '2026': [headings, prior] }, { '2026': lastYear }), '2027');
-  appendReceipt_(fromLastYear, 'a', 'link-a', fields);
-  assert.equal(fromLastYear.sheet.validated.get(2), lastYear);
-  assert.equal(fromLastYear.sheet.data[1][1], 'SAM');
-
-  const withoutDropdown = openReceiptTab_(fakeBook({ '2026': [headings, prior] }), '2027');
-  appendReceipt_(withoutDropdown, 'b', 'link-b', fields);
-  assert.equal(withoutDropdown.sheet.validated.get(2).getCriteriaValues()[0].join(), 'Alex,Sam');
-  assert.equal(withoutDropdown.sheet.data[1][1], 'Sam');
+  const tab = openReceiptTab_(fakeBook({ '2026': [headings] }), '2026');
+  for (const [id, who] of [['a', 'ALEX'], ['b', 'sam']]) {
+    const fields = parseReceiptEmail_(`date: 2026-03-07
+who: ${who}
+provider: Clinic
+for: Exam
+cost: $1`);
+    appendReceipt_(tab, id, `link-${id}`, fields);
+  }
+  assert.equal(tab.sheet.data.slice(1).map(row => row[1]).join(), 'Alex,Sam');
 });
 
 test('creates a new year tab as the second tab, copied from the Template tab', () => {
   const { openReceiptTab_, appendReceipt_ } = load();
   const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
-  const rule = dropdown(['Alex', 'SAM']);
   const book = fakeBook({
     Template: [['HSA receipts'], headings],
     '2026': [headings, ['2026-12-01', 'Sam', 'Old', 'Clinic', 5, '', 'link']],
   });
-  book.getSheetByName('Template').validated.set(3, rule);
-
   const tab = openReceiptTab_(book, '2027');
   appendReceipt_(tab, 'a', 'link-a', {
-    date: '2027-01-05', who: 'sam', provider: 'Clinic', description: 'Exam', amount: 1, notes: '',
+    date: '2027-01-05', who: 'Sam', provider: 'Clinic', description: 'Exam', amount: 1, notes: '',
   });
 
   assert.equal(JSON.stringify(book.inserted), JSON.stringify([{ name: '2027', index: 1, template: 'Template' }]));
   assert.equal(tab.sheet.data[0][0], 'HSA receipts');
   assert.equal(tab.sheet.data[1].join(), headings.join());
-  assert.equal(tab.sheet.data[2][1], 'SAM');
-  assert.equal(tab.sheet.validated.get(3), rule);
 });
 
 test('creates a new year tab once, using the prior year headings but no prior data', () => {

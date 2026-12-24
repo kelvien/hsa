@@ -61,15 +61,6 @@ function planReceiptTab_(book, year) {
   return { sheet: null, template, layout: { ...layout, headerRow: 1, headers } };
 }
 
-// Returns the most recent dropdown rule in a tab's who column, if any. An empty tab is checked on
-// the first row below the header, where a copied Template tab keeps its dropdown.
-function receiptWhoRule_(sheet, { headerRow, columns }) {
-  if (columns.who === undefined) return null;
-  const count = Math.max(sheet.getLastRow() - headerRow, 1);
-  return sheet.getRange(headerRow + 1, columns.who + 1, count, 1)
-    .getDataValidations().flat().filter(Boolean).pop() || null;
-}
-
 function receiptFileId_(link) {
   return String(link).match(/\/file\/d\/([\w-]+)|[?&]id=([\w-]+)/)?.slice(1).find(Boolean);
 }
@@ -105,51 +96,13 @@ function openReceiptTab_(book, year) {
   const imported = new Set(count > 0
     ? sheet.getRange(headerRow + 1, columns.url + 1, count, 1).getValues().flat().map(receiptFileId_).filter(Boolean)
     : []);
-  // Rows use this tab's who dropdown, else the previous year's, else a Alex/Sam dropdown.
-  let whoRule = receiptWhoRule_(sheet, { headerRow, columns });
-  let source = `tab ${year}`;
-  if (!whoRule && plan.template) {
-    whoRule = receiptWhoRule_(plan.template, readReceiptLayout_(plan.template));
-    source = `tab ${plan.template.getName()}`;
-  }
-  if (!whoRule) {
-    whoRule = SpreadsheetApp.newDataValidation().requireValueInList(['Alex', 'Sam'], true).build();
-    source = 'the default Alex/Sam list';
-  }
-  const people = receiptDropdownValues_(whoRule);
-  console.log(`Using the who dropdown from ${source}: ${[...people.values()].join(', ')}`);
-  // Give earlier rows without a dropdown the same one, so every who cell shows it.
-  if (count > 0) {
-    const range = sheet.getRange(headerRow + 1, columns.who + 1, count, 1);
-    const rules = range.getDataValidations();
-    const missing = rules.filter(([rule]) => !rule).length;
-    if (missing) {
-      range.setDataValidations(rules.map(([rule]) => [rule || whoRule]));
-      console.log(`Added the who dropdown to ${missing} existing row(s) in tab ${year}.`);
-    }
-  }
-  return { sheet, columns, imported, people, whoRule, timeZone: book.getSpreadsheetTimeZone() };
+  return { sheet, columns, imported, timeZone: book.getSpreadsheetTimeZone() };
 }
 
-// Maps lowercase names to the exact entries in the who column's dropdown, if it has one.
-function receiptDropdownValues_(rule) {
-  if (!rule) return new Map();
-  const type = rule.getCriteriaType();
-  const [source] = rule.getCriteriaValues();
-  let values = [];
-  if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) values = source;
-  if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE) values = source.getValues().flat();
-  return new Map(values.map(String).filter(Boolean).map(value => [value.trim().toLowerCase(), value]));
-}
-
-function receiptPerson_(people, who) {
-  return people.get(who) || who.charAt(0).toUpperCase() + who.slice(1);
-}
-
-function appendReceipt_({ sheet, columns, imported, people, whoRule, timeZone }, fileId, url, fields) {
+function appendReceipt_({ sheet, columns, imported, timeZone }, fileId, url, fields) {
   const cells = {
     date: Utilities.parseDate(fields.date, timeZone, 'yyyy-MM-dd'),
-    who: receiptPerson_(people, fields.who),
+    who: fields.who,
     description: receiptCellText_(fields.description),
     provider: receiptCellText_(fields.provider),
     amount: fields.amount,
@@ -159,7 +112,6 @@ function appendReceipt_({ sheet, columns, imported, people, whoRule, timeZone },
   const row = Array(Math.max(...Object.values(columns)) + 1).fill('');
   for (const [field, value] of Object.entries(cells)) row[columns[field]] = value;
   sheet.appendRow(row);
-  if (whoRule) sheet.getRange(sheet.getLastRow(), columns.who + 1).setDataValidation(whoRule);
   SpreadsheetApp.flush();
   imported.add(fileId);
 }

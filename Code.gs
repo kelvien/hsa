@@ -17,7 +17,6 @@ function setupReceipts() {
       return;
     }
     console.info(`Receipt tab ${year} has recognizable headers on row ${layout.headerRow}.`);
-    openReceiptTab_(book, year);
   });
 }
 

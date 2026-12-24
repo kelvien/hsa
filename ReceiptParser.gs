@@ -1,3 +1,6 @@
+// The names allowed on the who: line, written to the sheet exactly as spelled here.
+const RECEIPT_PEOPLE = ['Alex', 'Sam'];
+
 class ReceiptInputError extends Error {}
 
 function parseReceiptEmail_(text) {
@@ -10,10 +13,8 @@ function parseReceiptEmail_(text) {
     fields.set(key, match[2].trim());
   }
   const date = parseReceiptDate_(fields.get('date'));
-  const who = fields.get('who')?.toLowerCase();
-  if (who !== 'alex' && who !== 'sam') {
-    throw new ReceiptInputError('Set who: to alex or sam.');
-  }
+  const who = RECEIPT_PEOPLE.find(name => name.toLowerCase() === fields.get('who')?.toLowerCase());
+  if (!who) throw new ReceiptInputError(`Set who: to one of ${RECEIPT_PEOPLE.join(', ')}.`);
   const provider = fields.get('provider');
   if (!provider || provider.length > 200) {
     throw new ReceiptInputError('Set provider: to the provider name, up to 200 characters.');
