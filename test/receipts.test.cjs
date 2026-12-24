@@ -471,10 +471,12 @@ test('fills skipped fields from Gemini, keeps typed fields, and flags what it co
   assert.equal(called, false);
 });
 
-test('sends the receipt file and email text to Gemini and reads its JSON answer', () => {
+test('sends the receipt file and email text to Gemini on Vertex AI and reads its JSON answer', () => {
   let request;
+  const props = { GCP_PROJECT_ID: 'my-project' };
   const { readReceiptWithAi_ } = load({
-    PropertiesService: { getScriptProperties: () => ({ getProperty: name => ({ GEMINI_API_KEY: 'key' })[name] || null }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: name => props[name] || null }) },
+    ScriptApp: { getOAuthToken: () => 'token' },
     Utilities: { base64Encode: bytes => Buffer.from(bytes).toString('base64') },
     UrlFetchApp: { fetch: (url, options) => {
       request = { url, options };
@@ -485,12 +487,21 @@ test('sends the receipt file and email text to Gemini and reads its JSON answer'
     } },
   });
   assert.equal(readReceiptWithAi_('sam', { mimeType: 'application/pdf', bytes: Buffer.from('pdf') }).cost, 12.4);
-  assert.match(request.url, /models\/gemini-flash-latest:generateContent$/);
-  assert.equal(request.options.headers['x-goog-api-key'], 'key');
+  assert.equal(request.url, 'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global' +
+    '/publishers/google/models/gemini-3.8-flash:generateContent');
+  assert.equal(request.options.headers.Authorization, 'Bearer token');
+  assert.equal(request.options.headers['x-goog-user-project'], 'my-project');
   const parts = JSON.parse(request.options.payload).contents[0].parts;
-  assert.equal(parts[2].inline_data.data, Buffer.from('pdf').toString('base64'));
+  assert.equal(parts[2].inlineData.data, Buffer.from('pdf').toString('base64'));
   readReceiptWithAi_('sam', { mimeType: 'application/zip', bytes: Buffer.from('zip') });
   assert.equal(JSON.parse(request.options.payload).contents[0].parts.length, 2);
+
+  Object.assign(props, { GEMINI_LOCATION: 'us-central1', GEMINI_MODEL: 'gemini-3.7-flash' });
+  readReceiptWithAi_('sam');
+  assert.equal(request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1' +
+    '/publishers/google/models/gemini-3.7-flash:generateContent');
+  delete props.GCP_PROJECT_ID;
+  assert.throws(() => readReceiptWithAi_('sam'), /GCP_PROJECT_ID/);
 });
 
 test('rejects a receipt date after the email was sent', () => {

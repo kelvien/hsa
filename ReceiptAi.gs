@@ -68,24 +68,29 @@ function receiptAiValue_(field, value) {
   }
 }
 
-// Sends the email text and, when Gemini supports its type, the receipt file. Request failures throw
-// so the email is retried on the next run.
+// Sends the email text and, when Gemini supports its type, the receipt file to Gemini on Vertex AI,
+// signed in as the script's Google account and billed monthly to GCP_PROJECT_ID. Request failures
+// throw so the email is retried on the next run.
 function readReceiptWithAi_(text, file) {
   const props = PropertiesService.getScriptProperties();
-  const key = props.getProperty('GEMINI_API_KEY');
-  if (!key) {
-    throw new ReceiptInputError('Set the GEMINI_API_KEY script property, or type date, provider, for, and cost in the email.');
+  const project = props.getProperty('GCP_PROJECT_ID');
+  if (!project) {
+    throw new ReceiptInputError('Set the GCP_PROJECT_ID script property, or type date, provider, for, and cost in the email.');
   }
-  const model = props.getProperty('GEMINI_MODEL') || 'gemini-flash-latest';
+  const model = props.getProperty('GEMINI_MODEL') || 'gemini-3.8-flash';
+  const location = props.getProperty('GEMINI_LOCATION') || 'global';
+  const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
   const parts = [{ text: RECEIPT_AI_PROMPT }, { text: `Email text:\n${text.slice(0, 20000)}` }];
   if (file && RECEIPT_AI_TYPES.test(file.mimeType) && file.bytes.length <= RECEIPT_AI_MAX_BYTES) {
-    parts.push({ inline_data: { mime_type: file.mimeType, data: Utilities.base64Encode(file.bytes) } });
+    parts.push({ inlineData: { mimeType: file.mimeType, data: Utilities.base64Encode(file.bytes) } });
   }
+  const path = [project, location, model].map(encodeURIComponent);
   const response = UrlFetchApp.fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    `https://${host}/v1/projects/${path[0]}/locations/${path[1]}/publishers/google/models/${path[2]}:generateContent`, {
       method: 'post',
       contentType: 'application/json',
-      headers: { 'x-goog-api-key': key },
+      // x-goog-user-project bills the request to your project rather than the script's own project.
+      headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}`, 'x-goog-user-project': project },
       muteHttpExceptions: true,
       payload: JSON.stringify({
         contents: [{ role: 'user', parts }],
