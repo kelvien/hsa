@@ -10,7 +10,7 @@ const source = ['ReceiptParser.gs', 'ReceiptLedger.gs', 'Code.gs']
 
 function load(globals = {}) {
   return vm.runInNewContext(`${source}\n({
-    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
+    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
   });`, {
     SpreadsheetApp: { flush: () => {} },
     Utilities: { parseDate: date => new Date(`${date}T00:00:00Z`) },
@@ -135,6 +135,19 @@ test('requires the exact subject, regardless of case, and an allowed sender', ()
     assert.equal(isReceiptMessage_(message(subject, 'me@example.test'), allowed), false);
   }
   assert.equal(isReceiptMessage_(message('hsa', 'someone@example.test'), allowed), false);
+});
+
+test('only accepts the configured senders, defaulting to the script owner', () => {
+  const { receiptSenders_, isReceiptMessage_ } = load();
+  assert.deepEqual([...receiptSenders_('', 'Owner@Example.test')], ['owner@example.test']);
+  const senders = receiptSenders_(' Alex@example.test, sam@example.test;\nother@example.test ', 'owner@example.test');
+  assert.deepEqual([...senders], ['alex@example.test', 'sam@example.test', 'other@example.test']);
+  const from = address => ({ payload: { headers: [
+    { name: 'Subject', value: 'hsa' }, { name: 'From', value: address },
+  ] } });
+  assert.equal(isReceiptMessage_(from('Sam <SAM@example.test>'), senders), true);
+  assert.equal(isReceiptMessage_(from('owner@example.test'), senders), false);
+  assert.throws(() => receiptSenders_('sam@example.test, not-an-email', 'owner@example.test'), /Invalid: not-an-email/);
 });
 
 test('fills your existing columns in order and recognizes already imported receipts by link', () => {

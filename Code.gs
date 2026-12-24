@@ -1,11 +1,12 @@
 const RECEIPT_SUBJECT = 'hsa';
-const EXTRA_RECEIPT_SENDERS = [];
 const IMPORTED_LABEL = 'hsa-processed';
 
 function setupReceipts() {
   withReceiptLock_(() => {
-    const { folderId, sheetId } = receiptSettings_();
+    const { folderId, sheetId, senders } = receiptSettings_();
     DriveApp.getFolderById(folderId).getName();
+    const allowed = receiptSenders_(senders, Gmail.Users.getProfile('me').emailAddress);
+    console.info(`Accepting receipt emails from: ${[...allowed].join(', ')}`);
     const book = SpreadsheetApp.openById(sheetId);
     const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
     const { sheet, layout } = planReceiptTab_(book, year);
@@ -26,18 +27,13 @@ function installReceiptTrigger() {
 
 function processReceipts() {
   withReceiptLock_(() => {
-    const { folderId, sheetId } = receiptSettings_();
+    const { folderId, sheetId, senders: senderSetting } = receiptSettings_();
     const deadline = Date.now() + 4 * 60 * 1000;
     const book = SpreadsheetApp.openById(sheetId);
     const root = DriveApp.getFolderById(folderId);
     const labelId = importedLabelId_();
-    const sender = Gmail.Users.getProfile('me').emailAddress.toLowerCase();
-    const extraSenders = EXTRA_RECEIPT_SENDERS.map(address => address.trim().toLowerCase());
-    if (extraSenders.some(address => !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+$/i.test(address))) {
-      throw new Error('EXTRA_RECEIPT_SENDERS must contain plain email addresses.');
-    }
-    const senders = new Set([sender, ...extraSenders]);
-    const senderQuery = extraSenders.length ? `{from:me ${extraSenders.map(address => `from:${address}`).join(' ')}}` : 'from:me';
+    const senders = receiptSenders_(senderSetting, Gmail.Users.getProfile('me').emailAddress);
+    const senderQuery = `{${[...senders].map(address => `from:${address}`).join(' ')}}`;
     const query = `in:inbox has:attachment ${senderQuery} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
     // Collect candidates before adding labels, which changes the search results.
     const messages = [];
@@ -72,6 +68,16 @@ function processReceipts() {
     }
     if (failures) throw new Error(`${failures} receipt email(s) failed. See the execution log for message IDs.`);
   });
+}
+
+// RECEIPT_SENDERS lists allowed From addresses; when it is unset, only the script owner's address is allowed.
+function receiptSenders_(setting, ownAddress) {
+  const addresses = (setting || '').split(/[\s,;]+/).filter(Boolean).map(address => address.toLowerCase());
+  const invalid = addresses.filter(address => !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(address));
+  if (invalid.length) {
+    throw new Error(`RECEIPT_SENDERS must list plain email addresses separated by commas. Invalid: ${invalid.join(', ')}`);
+  }
+  return new Set(addresses.length ? addresses : [ownAddress.toLowerCase()]);
 }
 
 function isReceiptMessage_(message, senders) {
@@ -179,10 +185,11 @@ function receiptSettings_() {
   const props = PropertiesService.getScriptProperties();
   const folderId = props.getProperty('RECEIPT_FOLDER_ID');
   const sheetId = props.getProperty('RECEIPT_SHEET_ID');
+  const senders = props.getProperty('RECEIPT_SENDERS');
   if (!folderId || !sheetId) {
     throw new Error('Set the RECEIPT_FOLDER_ID and RECEIPT_SHEET_ID script properties to your existing destinations.');
   }
-  return { folderId, sheetId };
+  return { folderId, sheetId, senders };
 }
 
 function withReceiptLock_(run) {
