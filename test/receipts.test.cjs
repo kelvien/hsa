@@ -363,6 +363,65 @@ test('names the archived file date_provider_for and keeps the extension', () => 
   assert.equal(receiptFileName_(fields, 'no-extension'), '2026-12-24_Bright Smiles Dental_Dental exam');
 });
 
+test('reads fields only above the forwarded message', () => {
+  const { parseReceiptEmail_ } = load();
+  const result = parseReceiptEmail_(
+    'date: 2026-12-20\nwho: sam\nprovider: CVS\nfor: Prescription\ncost: $12.40\n\n' +
+    '---------- Forwarded message ---------\nFrom: CVS <receipts@cvs.test>\nDate: Mon, Dec 21, 2026\ncost: $99.00\n'
+  );
+  assert.equal(result.date, '2026-12-20');
+  assert.equal(result.amount, 12.4);
+});
+
+test('saves a forwarded email without an attachment as a PDF, with its pictures', () => {
+  let page;
+  const created = [];
+  const { importReceiptMessage_ } = load({
+    Drive: { Files: {
+      list: () => ({ files: [] }),
+      create: (metadata, blob) => {
+        created.push({ name: metadata.name, key: metadata.appProperties.receiptImportId, blob: blob.getName() });
+        return { id: 'pdf', webViewLink: 'https://drive.google.com/file/d/pdf/view' };
+      },
+    } },
+    Session: { getScriptTimeZone: () => 'UTC' },
+    SpreadsheetApp: fakeSpreadsheetApp,
+    Utilities: {
+      ...fakeBodyUtilities,
+      formatDate: date => date.toISOString().slice(0, 10),
+      parseDate: date => new Date(`${date}T00:00:00Z`),
+      base64Encode: bytes => Buffer.from(bytes).toString('base64'),
+      newBlob: (data, type, name) => ({
+        getDataAsString: () => Buffer.from(data).toString('utf8'),
+        getAs: as => {
+          assert.equal(as, 'application/pdf');
+          page = data;
+          let pdfName;
+          return { setName(value) { pdfName = value; return this; }, getName: () => pdfName };
+        },
+      }),
+    },
+  });
+  const logo = {
+    partId: '2', filename: 'logo.png', mimeType: 'image/png', body: { data: Buffer.from('png').toString('base64url') },
+    headers: [{ name: 'Content-Disposition', value: 'inline' }, { name: 'Content-ID', value: '<logo@cvs>' }],
+  };
+  const message = { id: 'fwd', internalDate: String(Date.UTC(2026, 11, 24)), payload: { parts: [
+    emailBody('date: 2026-12-20\nwho: sam\nprovider: CVS\nfor: Prescription\ncost: $12.40\n\n---------- Forwarded message ---------\nDate: Dec 21\nTotal $12.40'),
+    emailBody('<div>date: 2026-12-20</div><div>---------- Forwarded message ---------</div><img src="cid:logo@cvs">', 'text/html'),
+    logo,
+  ] } };
+  const folder = id => ({ getId: () => id, getFoldersByName: () => ({ hasNext: () => false }), createFolder: folder });
+  const book = fakeBook({ '2026': [['Date', 'Who', 'Description', 'Provider', 'Cost', 'Notes', 'Receipt link']] });
+  const result = importReceiptMessage_(message, { book, root: folder('root'), years: new Map(), folders: new Map(), deadline: Infinity });
+  assert.equal(result.added, true);
+  assert.equal(JSON.stringify(created), JSON.stringify([
+    { name: '2026-12-20_CVS_Prescription.pdf', key: 'fwd:email', blob: '2026-12-20_CVS_Prescription.pdf' },
+  ]));
+  assert.match(page, /<img src="data:image\/png;base64,cG5n">/);
+  assert.equal(book.getSheetByName('2026').data[1][4], 12.4);
+});
+
 test('rejects a receipt date after the email was sent', () => {
   const { importReceiptMessage_ } = load({
     Session: { getScriptTimeZone: () => 'UTC' },
@@ -384,7 +443,7 @@ test('rejects malformed or multiple-receipt emails before touching Drive or Shee
   const body = emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam\ncost: $45');
   const options = { deadline: Infinity };
   const message = parts => ({ payload: { parts } });
-  assert.throws(() => importReceiptMessage_(message([body]), options), /exactly one receipt file or photo/);
+  assert.throws(() => importReceiptMessage_(message([body]), options), /exactly one receipt file or photo, or forward/);
   assert.throws(() => importReceiptMessage_(message([body, attachment, { ...attachment, partId: '2' }]), options), /exactly one receipt file or photo/);
   assert.throws(() => importReceiptMessage_(
     message([emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam'), attachment]), options

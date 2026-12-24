@@ -45,7 +45,7 @@ function processReceipts() {
     const receiptLabel = receiptLabelId_(RECEIPT_LABEL, false);
     if (!receiptLabel) throw new Error(`Gmail label ${RECEIPT_LABEL} doesn't exist. Run setupReceipts to create it and its filter.`);
     const senders = receiptSenders_(senderSetting, Gmail.Users.getProfile('me').emailAddress);
-    const query = `has:attachment ${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
+    const query = `${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
     // Collect candidates before adding labels, which changes the search results.
     const messages = [];
     let pageToken;
@@ -109,7 +109,6 @@ function explainMissingReceipts_(senders, receiptLabel) {
     if (subject.toLowerCase() !== RECEIPT_SUBJECT) problems.push(`subject is "${subject}", not exactly "${RECEIPT_SUBJECT}"`);
     if (!senders.has(address)) problems.push(`sender ${address} is not in RECEIPT_SENDERS`);
     if (!(message.labelIds || []).includes(receiptLabel)) problems.push(`email doesn't have the ${RECEIPT_LABEL} label; run setupReceipts`);
-    if (receiptParts_(message.payload).length !== 1) problems.push('it needs exactly one attached file');
     console.warn(`Skipped email ${id} (${receiptDate_(message)}): ${problems.join('; ') || 'not matched by Gmail search; try resending it'}.`);
   }
 }
@@ -146,12 +145,15 @@ function receiptHeader_(headers, name) {
 }
 
 function importReceiptMessage_(message, { book, root, years, folders, deadline }) {
-  const [part, ...extraParts] = receiptParts_(message.payload);
-  if (!part || extraParts.length) {
-    throw new ReceiptInputError('Attach exactly one receipt file or photo.');
+  const text = receiptMessageText_(message);
+  // A forwarded email without an attachment is itself the receipt and is saved as a PDF.
+  const forwarded = RECEIPT_FORWARD_MARKER.test(text);
+  const parts = receiptParts_(message.payload, forwarded);
+  if (parts.length > 1 || (!parts.length && !forwarded)) {
+    throw new ReceiptInputError('Attach exactly one receipt file or photo, or forward the receipt email.');
   }
   if (Date.now() >= deadline) return false;
-  const fields = parseReceiptEmail_(receiptMessageText_(message));
+  const fields = parseReceiptEmail_(text);
   if (fields.date > receiptDate_(message)) {
     throw new ReceiptInputError('Set date: to the receipt date; it cannot be after the email was sent.');
   }
@@ -162,9 +164,11 @@ function importReceiptMessage_(message, { book, root, years, folders, deadline }
   if (!folders.has(month)) {
     folders.set(month, receiptSubfolder_(receiptSubfolder_(root, year), monthNumber).getId());
   }
-  const key = `${message.id}:${part.partId || 'root'}`;
-  const file = archiveReceipt_(folders.get(month), key,
-    () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, receiptFileName_(fields, part.filename)));
+  const [part] = parts;
+  const key = `${message.id}:${part ? part.partId || 'root' : 'email'}`;
+  const file = archiveReceipt_(folders.get(month), key, part
+    ? () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, receiptFileName_(fields, part.filename))
+    : () => receiptEmailPdf_(message, receiptFileName_(fields, 'email.pdf')));
   const url = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
   const summary = { date: fields.date, provider: fields.provider, year, url, added: !tab.imported.has(file.id) };
   if (summary.added) appendReceipt_(tab, file.id, url, fields);
@@ -185,7 +189,7 @@ function receiptDecodeBytes_(data) {
   return Utilities.base64DecodeWebSafe(text + '='.repeat((4 - text.length % 4) % 4));
 }
 
-function receiptMessageText_(message) {
+function receiptBodies_(message) {
   const bodies = [];
   function collect(part) {
     if (part.filename || /^attachment\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim())) return;
@@ -195,16 +199,51 @@ function receiptMessageText_(message) {
     (part.parts || []).forEach(collect);
   }
   collect(message.payload);
-  const body = bodies.find(part => part.mimeType === 'text/plain') || bodies[0];
-  if (!body) throw new ReceiptInputError('Include date, who, provider, for, and cost in the body of the email.');
+  return bodies;
+}
+
+function receiptBodyText_(message, body) {
   const mime = receiptHeader_(body.headers || [], 'Content-Type');
   const charset = mime.match(/\bcharset\s*=\s*"?([\w-]+)/i)?.[1] || 'UTF-8';
-  const text = Utilities.newBlob(receiptPartBytes_(message.id, body)).getDataAsString(charset);
+  return Utilities.newBlob(receiptPartBytes_(message.id, body)).getDataAsString(charset);
+}
+
+function receiptMessageText_(message) {
+  const bodies = receiptBodies_(message);
+  const body = bodies.find(part => part.mimeType === 'text/plain') || bodies[0];
+  if (!body) throw new ReceiptInputError('Include date, who, provider, for, and cost in the body of the email.');
+  const text = receiptBodyText_(message, body);
   return body.mimeType === 'text/html' ? receiptHtmlText_(text) : text;
 }
 
+// Saves the email itself as a PDF, for forwarded receipts without an attachment.
+function receiptEmailPdf_(message, name) {
+  const html = receiptBodies_(message).find(part => part.mimeType === 'text/html');
+  let page;
+  if (html) {
+    // Pictures sent inside the email are referenced by Content-ID; embed them so they appear in the PDF.
+    const images = new Map();
+    (function collect(part) {
+      const id = receiptHeader_(part.headers || [], 'Content-ID').trim().replace(/^<|>$/g, '').toLowerCase();
+      if (id && /^image\//.test(part.mimeType || '') && (part.body?.data || part.body?.attachmentId)) images.set(id, part);
+      (part.parts || []).forEach(collect);
+    })(message.payload);
+    page = receiptBodyText_(message, html).replace(/(["'])cid:([^"']+)\1/gi, (match, quote, id) => {
+      const image = images.get(id.toLowerCase());
+      if (!image) return match;
+      const data = Utilities.base64Encode(receiptPartBytes_(message.id, image));
+      return `${quote}data:${image.mimeType};base64,${data}${quote}`;
+    });
+  } else {
+    const text = receiptMessageText_(message).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+    page = `<pre style="white-space: pre-wrap; font-family: sans-serif">${text}</pre>`;
+  }
+  return Utilities.newBlob(page, 'text/html', 'receipt.html').getAs('application/pdf').setName(name);
+}
+
 // Prefers regular attachments; falls back to inline photos and PDFs, which iPhone Mail uses for pictures.
-function receiptParts_(payload) {
+// In a forwarded email, inline pictures belong to the forwarded receipt, so only attachments count.
+function receiptParts_(payload, forwarded = false) {
   const files = [];
   (function collect(part) {
     if (part.filename && (part.body?.attachmentId || part.body?.data)) files.push(part);
@@ -212,7 +251,8 @@ function receiptParts_(payload) {
   })(payload);
   const isInline = part => /^inline\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim());
   const attached = files.filter(part => !isInline(part));
-  return attached.length ? attached : files.filter(part => /^(image\/|application\/pdf$)/.test(part.mimeType || ''));
+  if (attached.length || forwarded) return attached;
+  return files.filter(part => /^(image\/|application\/pdf$)/.test(part.mimeType || ''));
 }
 
 // Names the archived file "date_provider_for", keeping the original extension.
@@ -266,11 +306,11 @@ function receiptLabelId_(name, create) {
 // Keeps one Gmail filter that labels new receipt emails, replacing an older one when the senders change.
 // Gmail filters can't require an exact subject, so the importer still checks it.
 function installReceiptFilter_(senders, receiptLabel) {
-  const criteria = { from: [...senders].join(' OR '), subject: RECEIPT_SUBJECT, hasAttachment: true };
+  const criteria = { from: [...senders].join(' OR '), subject: RECEIPT_SUBJECT };
   const filters = Gmail.Users.Settings.Filters.list('me').filter || [];
   const ours = filters.filter(filter => (filter.action?.addLabelIds || []).includes(receiptLabel) &&
     String(filter.criteria?.subject || '').toLowerCase() === RECEIPT_SUBJECT);
-  const current = ours.find(filter => filter.criteria.from === criteria.from && filter.criteria.hasAttachment);
+  const current = ours.find(filter => filter.criteria.from === criteria.from && !filter.criteria.hasAttachment);
   for (const filter of ours) {
     if (filter !== current) Gmail.Users.Settings.Filters.remove('me', filter.id);
   }
@@ -282,7 +322,7 @@ function installReceiptFilter_(senders, receiptLabel) {
 
 // Labels receipt emails that arrived before the filter existed, so they are imported too.
 function labelExistingReceipts_(senders, receiptLabel) {
-  const query = `has:attachment ${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
+  const query = `${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
   const { messages = [] } = Gmail.Users.Messages.list('me', { q: query, maxResults: 100 });
   let labeled = 0;
   for (const { id } of messages) {

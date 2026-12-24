@@ -1,11 +1,18 @@
 // The names allowed on the who: line, written to the sheet exactly as spelled here.
 const RECEIPT_PEOPLE = ['Alex', 'Sam'];
 
+// Gmail, Apple Mail, and Outlook start forwarded content with one of these lines.
+const RECEIPT_FORWARD_MARKER =
+  /^[ \t>]*(?:-{2,}[ \t]*(?:forwarded message|original message)[ \t]*-{2,}|begin forwarded message:)/im;
+
 class ReceiptInputError extends Error {}
 
+// Reads fields only from your own text, so lines like "Date:" in a forwarded email are ignored.
 function parseReceiptEmail_(text) {
+  const marker = text.match(RECEIPT_FORWARD_MARKER);
+  const ownText = marker ? text.slice(0, marker.index) : text;
   const fields = new Map();
-  for (const line of text.split(/\r\n?|\n/)) {
+  for (const line of ownText.split(/\r\n?|\n/)) {
     const match = line.match(/^[ \t]*(date|who|provider|for|cost|notes)[ \t]*:[ \t]*(.*)$/i);
     if (!match) continue;
     const key = match[1].toLowerCase();
