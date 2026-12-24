@@ -158,7 +158,14 @@ function receiptPartBytes_(messageId, part) {
   const body = part.body.attachmentId
     ? Gmail.Users.Messages.Attachments.get('me', messageId, part.body.attachmentId)
     : part.body;
-  return Utilities.base64DecodeWebSafe(body.data);
+  return receiptDecodeBytes_(body.data);
+}
+
+// The Gmail advanced service may return content as a byte array or as unpadded base64url text.
+function receiptDecodeBytes_(data) {
+  if (typeof data !== 'string') return data;
+  const text = data.replace(/\s+/g, '');
+  return Utilities.base64DecodeWebSafe(text + '='.repeat((4 - text.length % 4) % 4));
 }
 
 function receiptMessageText_(message) {

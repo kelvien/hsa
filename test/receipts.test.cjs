@@ -101,9 +101,23 @@ function emailBody(text, mimeType = 'text/plain') {
 }
 
 const fakeBodyUtilities = {
-  base64DecodeWebSafe: data => Buffer.from(data, 'base64url'),
-  newBlob: bytes => ({ getDataAsString: () => bytes.toString('utf8') }),
+  base64DecodeWebSafe: data => {
+    if (data.length % 4) throw new Error('Could not decode string.');
+    return Buffer.from(data, 'base64url');
+  },
+  newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
 };
+
+test('reads email bodies returned as byte arrays or unpadded base64url text', () => {
+  const { parseReceiptEmail_, receiptMessageText_ } = load({ Utilities: fakeBodyUtilities });
+  const text = 'date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Exam\ncost: $45';
+  const unpadded = Buffer.from(text).toString('base64url');
+  assert.notEqual(unpadded.length % 4, 0);
+  for (const data of [unpadded, [...Buffer.from(text)]]) {
+    const message = { payload: { parts: [{ mimeType: 'text/plain', body: { data } }] } };
+    assert.equal(parseReceiptEmail_(receiptMessageText_(message)).provider, 'Clinic');
+  }
+});
 
 test('prefers plain text and supports HTML-only Gmail messages', () => {
   const { parseReceiptEmail_, receiptMessageText_ } = load({ Utilities: fakeBodyUtilities });
