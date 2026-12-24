@@ -1,17 +1,17 @@
-const RECEIPT_SUBJECT = 'hsa';
+const RECEIPT_ADDRESS_TAG = 'hsa';
 const IMPORTED_LABEL = 'hsa-processed';
-// Gmail nests labels with "/". Receipt emails are read from this label, which a Gmail filter applies.
+// Gmail nests labels with "/". A Gmail filter and the importer apply this label to receipt emails.
 const RECEIPT_LABEL = 'Receipts/HSA';
 
 function setupReceipts() {
   withReceiptLock_(() => {
     const { folderId, sheetId, senders } = receiptSettings_();
     DriveApp.getFolderById(folderId).getName();
-    const allowed = receiptSenders_(senders, Gmail.Users.getProfile('me').emailAddress);
-    console.info(`Accepting receipt emails from: ${[...allowed].join(', ')}`);
-    const receiptLabel = receiptLabelId_(RECEIPT_LABEL, true);
-    installReceiptFilter_(allowed, receiptLabel);
-    labelExistingReceipts_(allowed, receiptLabel);
+    const owner = Gmail.Users.getProfile('me').emailAddress;
+    const allowed = receiptSenders_(senders, owner);
+    const address = receiptInboxAddress_(owner);
+    console.info(`Send receipts to ${address}. Accepting them from: ${[...allowed].join(', ')}`);
+    installReceiptFilter_(allowed, address, receiptLabelId_(RECEIPT_LABEL, true));
     const book = SpreadsheetApp.openById(sheetId);
     const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
     const { sheet, layout, template, copy } = planReceiptTab_(book, year);
@@ -42,27 +42,27 @@ function processReceipts() {
     const book = SpreadsheetApp.openById(sheetId);
     const root = DriveApp.getFolderById(folderId);
     const labelId = importedLabelId_();
-    const receiptLabel = receiptLabelId_(RECEIPT_LABEL, false);
-    if (!receiptLabel) throw new Error(`Gmail label ${RECEIPT_LABEL} doesn't exist. Run setupReceipts to create it and its filter.`);
-    const senders = receiptSenders_(senderSetting, Gmail.Users.getProfile('me').emailAddress);
-    const query = `${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
+    const receiptLabel = receiptLabelId_(RECEIPT_LABEL, true);
+    const owner = Gmail.Users.getProfile('me').emailAddress;
+    const senders = receiptSenders_(senderSetting, owner);
+    const address = receiptInboxAddress_(owner);
+    const query = `${receiptSenderQuery_(senders)} ${receiptAddressQuery_(address)} -label:${IMPORTED_LABEL}`;
     // Collect candidates before adding labels, which changes the search results.
     const messages = [];
     let pageToken;
     do {
-      const page = Gmail.Users.Messages.list('me', { q: query, labelIds: [receiptLabel], maxResults: 100, pageToken });
+      const page = Gmail.Users.Messages.list('me', { q: query, maxResults: 100, pageToken });
       for (const { id } of page.messages || []) {
-        if (Date.now() >= deadline) break;
+        if (Date.now() >= deadline || messages.length >= 25) break;
         const metadata = Gmail.Users.Messages.get('me', id, {
-          format: 'metadata', metadataHeaders: ['Subject', 'From'],
+          format: 'metadata', metadataHeaders: ['From', 'To', 'Cc', 'Delivered-To'],
         });
-        if (isReceiptMessage_(metadata, senders)) messages.push(id);
-        if (messages.length >= 25) break;
+        if (isReceiptMessage_(metadata, senders, address)) messages.push(id);
       }
       pageToken = page.nextPageToken;
     } while (pageToken && messages.length < 25 && Date.now() < deadline);
     console.info(`Allowed senders: ${[...senders].join(', ')}. Found ${messages.length} new receipt email(s).`);
-    if (!messages.length) explainMissingReceipts_(senders, receiptLabel);
+    if (!messages.length) explainMissingReceipts_(senders, address);
     const failures = [];
     let imported = 0;
     const years = new Map();
@@ -73,7 +73,7 @@ function processReceipts() {
         const message = Gmail.Users.Messages.get('me', id, { format: 'full' });
         const result = importReceiptMessage_(message, { book, root, years, folders, deadline });
         if (result) {
-          Gmail.Users.Messages.modify({ addLabelIds: [labelId] }, 'me', id);
+          Gmail.Users.Messages.modify({ addLabelIds: [labelId, receiptLabel] }, 'me', id);
           imported++;
           console.info(`${result.added ? 'Imported' : 'Already recorded'}: ${result.date} ${result.provider}, tab ${result.year}, ${result.url}`);
         }
@@ -91,25 +91,22 @@ function processReceipts() {
   });
 }
 
-// Logs why recent emails with the receipt subject were not picked up by the import search.
-function explainMissingReceipts_(senders, receiptLabel) {
+// Logs why recent emails sent to the receipt address were not picked up by the import search.
+function explainMissingReceipts_(senders, address) {
   const { messages = [] } = Gmail.Users.Messages.list('me', {
-    q: `subject:"${RECEIPT_SUBJECT}" newer_than:30d -label:${IMPORTED_LABEL}`, maxResults: 10,
+    q: `${receiptAddressQuery_(address)} newer_than:30d -label:${IMPORTED_LABEL}`, maxResults: 10,
   });
   if (!messages.length) {
-    console.info(`No unprocessed emails with subject "${RECEIPT_SUBJECT}" from the last 30 days were found in this account.`);
+    console.info(`No unprocessed emails sent to ${address} from the last 30 days were found in this account.`);
     return;
   }
   for (const { id } of messages) {
     const message = Gmail.Users.Messages.get('me', id, { format: 'full' });
-    const headers = message.payload.headers || [];
-    const subject = receiptHeader_(headers, 'Subject').trim();
-    const address = receiptAddress_(receiptHeader_(headers, 'From'));
-    const problems = [];
-    if (subject.toLowerCase() !== RECEIPT_SUBJECT) problems.push(`subject is "${subject}", not exactly "${RECEIPT_SUBJECT}"`);
-    if (!senders.has(address)) problems.push(`sender ${address} is not in RECEIPT_SENDERS`);
-    if (!(message.labelIds || []).includes(receiptLabel)) problems.push(`email doesn't have the ${RECEIPT_LABEL} label; run setupReceipts`);
-    console.warn(`Skipped email ${id} (${receiptDate_(message)}): ${problems.join('; ') || 'not matched by Gmail search; try resending it'}.`);
+    const sender = receiptAddress_(receiptHeader_(message.payload.headers || [], 'From'));
+    const problem = senders.has(sender)
+      ? 'not matched by Gmail search; try resending it'
+      : `sender ${sender} is not in RECEIPT_SENDERS`;
+    console.warn(`Skipped email ${id} (${receiptDate_(message)}): ${problem}.`);
   }
 }
 
@@ -127,12 +124,22 @@ function receiptSenderQuery_(senders) {
   return `{${[...senders].map(address => `from:${address}`).join(' ')}}`;
 }
 
-// The subject must be exactly "hsa" in any letter case, ignoring surrounding spaces, so replies
-// ("Re: hsa"), forwards, and longer subjects are never imported.
-function isReceiptMessage_(message, senders) {
+// Receipts are emails sent to your address with +hsa added, such as you+hsa@gmail.com.
+function receiptInboxAddress_(ownAddress) {
+  return ownAddress.toLowerCase().replace('@', `+${RECEIPT_ADDRESS_TAG}@`);
+}
+
+function receiptAddressQuery_(address) {
+  return `{deliveredto:${address} to:${address} cc:${address}}`;
+}
+
+// Checks that an allowed sender sent the email to the receipt address; the subject can be anything.
+function isReceiptMessage_(message, senders, address) {
   const headers = message.payload.headers || [];
-  return senders.has(receiptAddress_(receiptHeader_(headers, 'From'))) &&
-    receiptHeader_(headers, 'Subject').trim().toLowerCase() === RECEIPT_SUBJECT;
+  if (!senders.has(receiptAddress_(receiptHeader_(headers, 'From')))) return false;
+  return headers
+    .filter(header => ['to', 'cc', 'delivered-to'].includes(header.name.toLowerCase()))
+    .some(header => (header.value.toLowerCase().match(/[^\s<>,;"']+@[^\s<>,;"']+/g) || []).includes(address));
 }
 
 function receiptAddress_(from) {
@@ -153,10 +160,15 @@ function importReceiptMessage_(message, { book, root, years, folders, deadline }
     throw new ReceiptInputError('Attach exactly one receipt file or photo, or forward the receipt email.');
   }
   if (Date.now() >= deadline) return false;
-  const fields = parseReceiptEmail_(text);
-  if (fields.date > receiptDate_(message)) {
+  const typed = parseReceiptEmail_(text);
+  const sentDate = receiptDate_(message);
+  if (typed.date > sentDate) {
     throw new ReceiptInputError('Set date: to the receipt date; it cannot be after the email was sent.');
   }
+  const [part] = parts;
+  const bytes = part && receiptPartBytes_(message.id, part);
+  const fields = completeReceipt_(typed, sentDate,
+    () => readReceiptWithAi_(text, part && { mimeType: part.mimeType, bytes }));
   const month = fields.date.slice(0, 7);
   const [year, monthNumber] = month.split('-');
   if (!years.has(year)) years.set(year, openReceiptTab_(book, year));
@@ -164,10 +176,9 @@ function importReceiptMessage_(message, { book, root, years, folders, deadline }
   if (!folders.has(month)) {
     folders.set(month, receiptSubfolder_(receiptSubfolder_(root, year), monthNumber).getId());
   }
-  const [part] = parts;
   const key = `${message.id}:${part ? part.partId || 'root' : 'email'}`;
   const file = archiveReceipt_(folders.get(month), key, part
-    ? () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, receiptFileName_(fields, part.filename))
+    ? () => Utilities.newBlob(bytes, part.mimeType, receiptFileName_(fields, part.filename))
     : () => receiptEmailPdf_(message, receiptFileName_(fields, 'email.pdf')));
   const url = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
   const summary = { date: fields.date, provider: fields.provider, year, url, added: !tab.imported.has(file.id) };
@@ -259,13 +270,15 @@ function receiptParts_(payload, forwarded = false) {
 function receiptFileName_(fields, originalName) {
   const clean = value => value.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
   const extension = (originalName || '').match(/\.[A-Za-z0-9]{1,8}$/)?.[0].toLowerCase() || '';
-  const name = [fields.date, clean(fields.provider), clean(fields.description)].join('_').slice(0, 180).trim();
+  const name = [fields.date, clean(fields.provider), clean(fields.description)].filter(Boolean).join('_').slice(0, 180).trim();
   return name + extension;
 }
 
+// Reuses a file saved by an earlier attempt anywhere in Drive, since Gemini may read a different
+// date on a retry and pick another month folder.
 function archiveReceipt_(folderId, key, readBlob) {
   const existing = Drive.Files.list({
-    q: `'${folderId}' in parents and trashed = false and appProperties has { key='receiptImportId' and value='${key}' }`,
+    q: `trashed = false and appProperties has { key='receiptImportId' and value='${key}' }`,
     fields: 'files(id,webViewLink)', pageSize: 1,
   }).files || [];
   if (existing.length) return existing[0];
@@ -303,35 +316,24 @@ function receiptLabelId_(name, create) {
   return id;
 }
 
-// Keeps one Gmail filter that labels new receipt emails, replacing an older one when the senders change.
-// Gmail filters can't require an exact subject, so the importer still checks it.
-function installReceiptFilter_(senders, receiptLabel) {
-  const criteria = { from: [...senders].join(' OR '), subject: RECEIPT_SUBJECT };
+// Keeps one Gmail filter that labels receipt emails, replacing older ones, including the earlier
+// subject-based filter, when the senders or address change.
+function installReceiptFilter_(senders, address, receiptLabel) {
+  const criteria = { from: [...senders].join(' OR '), query: receiptAddressQuery_(address) };
   const filters = Gmail.Users.Settings.Filters.list('me').filter || [];
-  const ours = filters.filter(filter => (filter.action?.addLabelIds || []).includes(receiptLabel) &&
-    String(filter.criteria?.subject || '').toLowerCase() === RECEIPT_SUBJECT);
-  const current = ours.find(filter => filter.criteria.from === criteria.from && !filter.criteria.hasAttachment);
+  // Only filters this script made: the earlier subject hsa filter, or one for the receipt address.
+  const ours = filters.filter(filter => (filter.action?.addLabelIds || []).includes(receiptLabel) && (
+    String(filter.criteria?.subject || '').toLowerCase() === 'hsa' ||
+    String(filter.criteria?.query || '').includes(`+${RECEIPT_ADDRESS_TAG}@`)));
+  const current = ours.find(filter => filter.criteria?.from === criteria.from &&
+    filter.criteria?.query === criteria.query && !filter.criteria?.subject && !filter.criteria?.hasAttachment);
   for (const filter of ours) {
     if (filter !== current) Gmail.Users.Settings.Filters.remove('me', filter.id);
   }
   if (!current) {
     Gmail.Users.Settings.Filters.create({ criteria, action: { addLabelIds: [receiptLabel] } }, 'me');
-    console.info(`Created a Gmail filter that labels receipt emails ${RECEIPT_LABEL}.`);
+    console.info(`Created a Gmail filter that labels emails sent to ${address} ${RECEIPT_LABEL}.`);
   }
-}
-
-// Labels receipt emails that arrived before the filter existed, so they are imported too.
-function labelExistingReceipts_(senders, receiptLabel) {
-  const query = `${receiptSenderQuery_(senders)} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
-  const { messages = [] } = Gmail.Users.Messages.list('me', { q: query, maxResults: 100 });
-  let labeled = 0;
-  for (const { id } of messages) {
-    const metadata = Gmail.Users.Messages.get('me', id, { format: 'metadata', metadataHeaders: ['Subject', 'From'] });
-    if ((metadata.labelIds || []).includes(receiptLabel) || !isReceiptMessage_(metadata, senders)) continue;
-    Gmail.Users.Messages.modify({ addLabelIds: [receiptLabel] }, 'me', id);
-    labeled++;
-  }
-  if (labeled) console.info(`Labeled ${labeled} existing receipt email(s) ${RECEIPT_LABEL}.`);
 }
 
 function importedLabelId_() {

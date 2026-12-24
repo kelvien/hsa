@@ -4,13 +4,13 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = ['ReceiptParser.gs', 'ReceiptLedger.gs', 'Code.gs']
+const source = ['ReceiptParser.gs', 'ReceiptAi.gs', 'ReceiptLedger.gs', 'Code.gs']
   .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8'))
   .join('\n');
 
 function load(globals = {}) {
   return vm.runInNewContext(`${source}\n({
-    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, receiptParts_, receiptFileName_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
+    parseReceiptEmail_, completeReceipt_, readReceiptWithAi_, receiptMessageText_, isReceiptMessage_, receiptInboxAddress_, receiptSenders_, receiptParts_, receiptFileName_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
   });`, {
     SpreadsheetApp: fakeSpreadsheetApp,
     Utilities: { parseDate: date => new Date(`${date}T00:00:00Z`) },
@@ -90,19 +90,30 @@ test('reads the receipt date, who, provider, description, cost and optional note
   assert.equal(parseReceiptEmail_('date: 2026-12-24\nwho: alex\nprovider: X\nfor: Y\ncost: $1').notes, '');
 });
 
-test('rejects missing, duplicate, or ambiguous fields, invalid dates and invalid costs', () => {
+test('reads who from the first line and leaves fields you skip for Gemini', () => {
+  const { parseReceiptEmail_ } = load();
+  const result = parseReceiptEmail_('\n  SAM \nnotes: from the pharmacy\n\n---------- Forwarded message ---------\nDate: Dec 21\nmeg');
+  assert.equal(result.who, 'Sam');
+  assert.equal(result.notes, 'from the pharmacy');
+  assert.equal([result.date, result.provider, result.description, result.amount].join(), ',,,');
+  assert.equal(parseReceiptEmail_('  Grandma   Lee \nreceipt attached').who, 'Grandma Lee');
+  assert.equal(parseReceiptEmail_('date: 2026-03-07\nwho: Alex').who, 'Alex');
+  assert.throws(() => parseReceiptEmail_('date: 2026-03-07\ncost: $5'), /who the receipt is for on the first line/);
+  assert.throws(() => parseReceiptEmail_('x'.repeat(101)), /100 characters/);
+});
+
+test('rejects duplicate, ambiguous, or invalid typed fields', () => {
   const { parseReceiptEmail_ } = load();
   const valid = { date: '2026-03-07', who: 'sam', provider: 'Clinic', for: 'Exam', cost: '$45' };
   const body = changes => Object.entries({ ...valid, ...changes })
     .filter(([, value]) => value !== undefined).map(([key, value]) => `${key}: ${value}`).join('\n');
   for (const [text, problem] of [
-    [body({ date: undefined }), /date:/],
     [body({ date: '2026-02-30' }), /date:/],
     [body({ date: '13/01/2026' }), /date:/],
     [body({ date: 'March 7' }), /date:/],
-    [body({ who: 'alex/sam' }), /who:/],
-    [body({ provider: undefined }), /provider:/],
-    [body({ for: undefined }), /for:/],
+    [body({ who: '' }), /first line/],
+    [body({ provider: '' }), /provider:/],
+    [body({ for: '' }), /for:/],
     [body({}) + '\nCost: $50', /exactly one cost:/],
     [body({ cost: '$1,2.50' }), /positive USD/],
     [body({ cost: '$0' }), /positive USD/],
@@ -152,19 +163,26 @@ test('prefers plain text and supports HTML-only Gmail messages', () => {
   assert.equal(plainResult.amount, 23);
 });
 
-test('requires the exact subject, regardless of case, and an allowed sender', () => {
-  const { isReceiptMessage_ } = load();
+test('accepts emails from an allowed sender to the +hsa address, whatever the subject', () => {
+  const { isReceiptMessage_, receiptInboxAddress_ } = load();
   const allowed = new Set(['me@example.test']);
-  const message = (subject, from) => ({ payload: { headers: [
-    { name: 'Subject', value: subject }, { name: 'From', value: from },
+  const address = receiptInboxAddress_('Me@Example.test');
+  assert.equal(address, 'me+hsa@example.test');
+  const message = (from, recipients) => ({ payload: { headers: [
+    { name: 'Subject', value: 'Fwd: Your CVS receipt' }, { name: 'From', value: from }, ...recipients,
   ] } });
-  for (const subject of ['hsa', 'HSA', 'HsA']) {
-    assert.equal(isReceiptMessage_(message(subject, 'Me <ME@example.test>'), allowed), true);
+  for (const recipients of [
+    [{ name: 'To', value: 'Me <ME+HSA@example.test>' }],
+    [{ name: 'To', value: 'someone@example.test' }, { name: 'Cc', value: 'x@example.test, me+hsa@example.test' }],
+    [{ name: 'Delivered-To', value: 'me@example.test' }, { name: 'Delivered-To', value: 'me+hsa@example.test' }],
+  ]) {
+    assert.equal(isReceiptMessage_(message('Me <me@example.test>', recipients), allowed, address), true);
   }
-  for (const subject of ['HSA Receipt', 'Re: hsa', 'Fwd: HSA', 'my hsa', 'hsa!']) {
-    assert.equal(isReceiptMessage_(message(subject, 'me@example.test'), allowed), false);
+  for (const to of ['me@example.test', 'me+hsa2@example.test', 'xme+hsa@example.test']) {
+    assert.equal(isReceiptMessage_(message('me@example.test', [{ name: 'To', value: to }]), allowed, address), false);
   }
-  assert.equal(isReceiptMessage_(message('hsa', 'someone@example.test'), allowed), false);
+  const toReceipts = [{ name: 'To', value: address }];
+  assert.equal(isReceiptMessage_(message('someone@example.test', toReceipts), allowed, address), false);
 });
 
 test('only accepts the configured senders, defaulting to the script owner', () => {
@@ -173,10 +191,10 @@ test('only accepts the configured senders, defaulting to the script owner', () =
   const senders = receiptSenders_(' Alex@example.test, sam@example.test;\nother@example.test ', 'owner@example.test');
   assert.deepEqual([...senders], ['alex@example.test', 'sam@example.test', 'other@example.test']);
   const from = address => ({ payload: { headers: [
-    { name: 'Subject', value: 'hsa' }, { name: 'From', value: address },
+    { name: 'To', value: 'owner+hsa@example.test' }, { name: 'From', value: address },
   ] } });
-  assert.equal(isReceiptMessage_(from('Sam <SAM@example.test>'), senders), true);
-  assert.equal(isReceiptMessage_(from('owner@example.test'), senders), false);
+  assert.equal(isReceiptMessage_(from('Sam <SAM@example.test>'), senders, 'owner+hsa@example.test'), true);
+  assert.equal(isReceiptMessage_(from('owner@example.test'), senders, 'owner+hsa@example.test'), false);
   assert.throws(() => receiptSenders_('sam@example.test, not-an-email', 'owner@example.test'), /Invalid: not-an-email/);
 });
 
@@ -196,7 +214,7 @@ test('fills your existing columns in order and recognizes already imported recei
   assert.equal(inserted.length, 7);
   assert.equal(inserted[0].toISOString().slice(0, 10), '2026-03-07');
   assert.deepEqual(inserted.slice(1), [
-    'Alex', "'Dental exam", "'Bright Smiles", 80, "'Cleaning", 'https://drive.google.com/file/d/new-file/view',
+    "'Alex", "'Dental exam", "'Bright Smiles", 80, "'Cleaning", 'https://drive.google.com/file/d/new-file/view',
   ]);
   assert.equal(openReceiptTab_(book, '2026').imported.has('new-file'), true);
 });
@@ -213,7 +231,7 @@ for: Exam
 cost: $1`);
     appendReceipt_(tab, id, `link-${id}`, fields);
   }
-  assert.equal(tab.sheet.data.slice(1).map(row => row[1]).join(), 'Alex,Sam');
+  assert.equal(tab.sheet.data.slice(1).map(row => row[1]).join(), "'Alex,'Sam");
 });
 
 test('creates a new year tab as the second tab, copied from the Template tab', () => {
@@ -339,7 +357,7 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
   const row = rows[0];
   assert.equal(row[0].toISOString().slice(0, 10), '2026-03-07');
   assert.deepEqual(row.slice(1), [
-    'Sam', "'=Description", "'=Clinic", 45, '', 'https://drive.google.com/file/d/receipt-file/view',
+    "'Sam", "'=Description", "'=Clinic", 45, '', 'https://drive.google.com/file/d/receipt-file/view',
   ]);
 });
 
@@ -422,6 +440,59 @@ test('saves a forwarded email without an attachment as a PDF, with its pictures'
   assert.equal(book.getSheetByName('2026').data[1][4], 12.4);
 });
 
+test('fills skipped fields from Gemini, keeps typed fields, and flags what it could not read', () => {
+  const { completeReceipt_ } = load();
+  const typed = { who: 'Sam', notes: 'paid by card', provider: 'Typed Clinic' };
+  const full = completeReceipt_(typed, '2026-12-24', () => ({
+    date: '2026-12-20', provider: 'CVS', description: ' Prescription\n refill ', cost: 12.399, confident: true,
+  }));
+  assert.equal([full.date, full.provider, full.description, full.amount, full.notes].join('|'),
+    '2026-12-20|Typed Clinic|Prescription refill|12.4|paid by card');
+
+  const partial = completeReceipt_({ who: 'Sam', notes: '' }, '2026-12-24', () => ({
+    date: '2027-01-01', provider: 'CVS', description: null, cost: -5, confident: true,
+  }));
+  assert.equal([partial.date, partial.provider, partial.description, partial.amount].join('|'), '2026-12-24|CVS||');
+  assert.equal(partial.notes, 'Check AI: for, cost, date (used the email date)');
+
+  const unsure = completeReceipt_({ who: 'Sam', notes: '' }, '2026-12-24', () => ({
+    date: '2026-12-20', provider: 'CVS', description: 'Exam', cost: 5, confident: false,
+  }));
+  assert.equal(unsure.notes, 'Check AI: all values');
+
+  const unsurePartial = completeReceipt_({ who: 'Sam', notes: '' }, '2026-12-24', () => ({
+    date: '2026-12-20', provider: 'CVS', description: 'Exam', cost: null, confident: false,
+  }));
+  assert.equal(unsurePartial.notes, 'Check AI: all values, cost');
+
+  let called = false;
+  const typedAll = { who: 'Sam', notes: '', date: '2026-12-20', provider: 'A', description: 'B', amount: 1 };
+  assert.equal(completeReceipt_(typedAll, '2026-12-24', () => { called = true; }), typedAll);
+  assert.equal(called, false);
+});
+
+test('sends the receipt file and email text to Gemini and reads its JSON answer', () => {
+  let request;
+  const { readReceiptWithAi_ } = load({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: name => ({ GEMINI_API_KEY: 'key' })[name] || null }) },
+    Utilities: { base64Encode: bytes => Buffer.from(bytes).toString('base64') },
+    UrlFetchApp: { fetch: (url, options) => {
+      request = { url, options };
+      return {
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"cost": 12.4}' }] } }] }),
+      };
+    } },
+  });
+  assert.equal(readReceiptWithAi_('sam', { mimeType: 'application/pdf', bytes: Buffer.from('pdf') }).cost, 12.4);
+  assert.match(request.url, /models\/gemini-flash-latest:generateContent$/);
+  assert.equal(request.options.headers['x-goog-api-key'], 'key');
+  const parts = JSON.parse(request.options.payload).contents[0].parts;
+  assert.equal(parts[2].inline_data.data, Buffer.from('pdf').toString('base64'));
+  readReceiptWithAi_('sam', { mimeType: 'application/zip', bytes: Buffer.from('zip') });
+  assert.equal(JSON.parse(request.options.payload).contents[0].parts.length, 2);
+});
+
 test('rejects a receipt date after the email was sent', () => {
   const { importReceiptMessage_ } = load({
     Session: { getScriptTimeZone: () => 'UTC' },
@@ -446,6 +517,6 @@ test('rejects malformed or multiple-receipt emails before touching Drive or Shee
   assert.throws(() => importReceiptMessage_(message([body]), options), /exactly one receipt file or photo, or forward/);
   assert.throws(() => importReceiptMessage_(message([body, attachment, { ...attachment, partId: '2' }]), options), /exactly one receipt file or photo/);
   assert.throws(() => importReceiptMessage_(
-    message([emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam'), attachment]), options
+    message([emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam\ncost: $0'), attachment]), options
   ), /positive USD/);
 });

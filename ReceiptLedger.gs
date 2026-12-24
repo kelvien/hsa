@@ -105,7 +105,7 @@ function openReceiptTab_(book, year) {
 function appendReceipt_({ sheet, columns, imported, timeZone }, fileId, url, fields) {
   const cells = {
     date: Utilities.parseDate(fields.date, timeZone, 'yyyy-MM-dd'),
-    who: fields.who,
+    who: receiptCellText_(fields.who),
     description: receiptCellText_(fields.description),
     provider: receiptCellText_(fields.provider),
     amount: fields.amount,

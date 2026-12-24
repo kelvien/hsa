@@ -1,40 +1,55 @@
 # HSA receipt importer
 
-Email one receipt as a file attachment to your Gmail account with the subject **hsa**. The subject must be exactly `hsa` in any letter case, such as `HSA` or `Hsa`; anything else, including `Re: hsa`, `Fwd: hsa`, or `HSA receipt`, is ignored. In the email body, write:
+Send receipts to your Gmail address with `+hsa` added before the `@`, such as `you+hsa@gmail.com`. Gmail delivers these to your normal inbox, and only emails sent to this address (in To, Cc, or Bcc) from an allowed sender are processed. The subject can be anything. The **first line of the body** is who it's for, such as `alex`, `sam`, or anyone else's name, up to 100 characters.
+
+- **Email it yourself** with the receipt attached as a file.
+- **Forward a receipt email** to that address. Type the name above the forwarded part.
 
 ```text
+sam
+
+---------- Forwarded message ---------
+From: CVS <receipts@cvs.com>
+...
+```
+
+Google's Gemini model reads the receipt and fills in the date, provider, description, and cost. It reads the attachment if it's a PDF or a JPEG, PNG, WebP, or HEIC photo up to 15 MB, plus the email text. A forwarded email without an attachment is saved to Drive as a PDF; pictures sent inside the email are included, but pictures loaded from the web may not appear. If a forward has exactly one attachment, that file is saved instead.
+
+To correct or skip Gemini, type any of these lines below the name. Typed values always win, and if you type date, provider, for, and cost, Gemini isn't called:
+
+```text
+sam
 date: 2026-12-24
-who: sam
 provider: Bright Smiles Dental
 for: Dental exam
 cost: $45.00
 notes: optional
 ```
 
-Use the date printed on the receipt after `date` (`2026-12-24` or `12/24/2026`), `alex` or `sam` for `who`, the provider's name after `provider`, a single-line description after `for`, and a positive USD amount such as `$45`, `$45.00`, or `$1,250.00` after `cost`. These five lines are required; `notes` is optional. The receipt date can't be later than the day you send the email. The importer uses these fields as entered; it never reads the contents of the attachment.
+Dates can be `2026-12-24` or `12/24/2026`; costs are positive USD amounts such as `$45`, `$45.00`, or `$1,250.00`. A typed receipt date can't be later than the day you send the email. Only your lines above `---------- Forwarded message ---------` (or Apple Mail's `Begin forwarded message:`) are read, so the forwarded email's own `Date:` line is ignored.
 
-**Forwarded receipts without an attachment:** forward the receipt email to yourself, change the subject to exactly `hsa`, and type the fields above the forwarded part. Only your lines above `---------- Forwarded message ---------` (or Apple Mail's `Begin forwarded message:`) are read. If the forwarded email has no attachment, the whole email is saved to Drive as a PDF named `date_provider_for.pdf`. Pictures sent inside the email are included; pictures loaded from the web may not appear. If it has exactly one attachment, that file is saved instead.
+When Gemini can't read a value, the cell is left blank and the notes column says what to check, such as `Check AI: cost`. If it can't read a valid date, the email's sent date is used and noted. If it isn't confident about the receipt, notes start with `Check AI: all values`, followed by any values it couldn't read.
 
-To avoid retyping the format, bookmark this link or add it to your phone's home screen. Replace `YOUR_GMAIL@gmail.com` with your address first. It opens a new email with the subject and fields filled in; add the details and attach the receipt.
+To avoid retyping the start, bookmark this link or add it to your phone's home screen. Replace `YOUR_GMAIL` with your Gmail name first. It opens a new email to the `+hsa` address with the name line started; change the name if needed and attach the receipt.
 
 ```text
-mailto:YOUR_GMAIL@gmail.com?subject=hsa&body=date%3A%20%0Awho%3A%20alex%0Aprovider%3A%20%0Afor%3A%20%0Acost%3A%20%24%0Anotes%3A%20
+mailto:YOUR_GMAIL%2Bhsa@gmail.com?subject=hsa&body=alex%0A
 ```
 
 The receipt date decides where everything goes: the original file is saved under `YYYY/MM` in your configured Drive folder, and the `YYYY` tab in your spreadsheet gets one row filling these columns:
 
 | date | who | description | provider | cost | notes | receipt link |
 |---|---|---|---|---|---|---|
-| receipt date | `Alex` or `Sam` | `for` | `provider` | `cost` as a number | `notes` | link to the saved file in Drive |
+| receipt date | `Alex` or `Sam` | `for` | `provider` | `cost` as a number | `notes` and AI checks | link to the saved file in Drive |
 
-Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. The `who` line must name someone in `RECEIPT_PEOPLE` at the top of `ReceiptParser.gs` (currently `Alex` and `Sam`), in any case, and is written as plain text spelled as in that list, so `who: SAM` becomes `Sam`. To add a dependent, add their name to that list and push to `main`. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
+Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. The name on the first line (or a `who:` line, if the first line is a field) is written to the `who` column as plain text. Names in `RECEIPT_PEOPLE` at the top of `ReceiptParser.gs` (currently `Alex` and `Sam`) are matched in any case and spelled as in that list, so `SAM` becomes `Sam`; any other name is written as typed. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
 
 ## Set up in your Google account
 
-1. Create a standalone project at [script.google.com](https://script.google.com). Copy `Code.gs`, `ReceiptParser.gs`, and `ReceiptLedger.gs` into three script files. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, then replace the manifest with `appsscript.json` from this repository. Change `timeZone` if needed. If you linked a standard Google Cloud project, enable the Gmail API and Drive API there as well.
-2. Under **Project Settings → Script properties**, set `RECEIPT_FOLDER_ID` to the ID after `/folders/` in your Drive URL and `RECEIPT_SHEET_ID` to the ID between `/d/` and `/edit` in your spreadsheet URL. The account running the script needs edit access to both. The script does not create a replacement spreadsheet or root folder if a destination is missing.
-3. Run `setupReceipts` and authorize the requested Google permissions. It checks access to the configured resources and the current year's layout. If that tab exists, it adds any missing columns and removes dropdowns from its `who` column. To choose who can send receipts, add a `RECEIPT_SENDERS` script property listing the allowed From addresses, separated by commas (for example `alex@example.com, sam@example.com`). Emails from any other address are ignored. If the property isn't set, only emails from the Gmail account running the script are accepted. `setupReceipts` logs the addresses currently allowed. It also creates the Gmail label `Receipts/HSA` if it's missing, adds a Gmail filter that applies that label to emails from the allowed senders with subject `hsa`, and labels matching emails you already have. The importer reads only emails with that label, whether or not they're in the Inbox. Gmail filters can't require an exact subject, so the filter may also label emails like `HSA statement`; the importer skips those. Run `setupReceipts` again after changing `RECEIPT_SENDERS` to update the filter.
-4. Send yourself a **synthetic** receipt first, with the fields above in the email body and a sample file attached. Run `processReceipts` and check the Drive file and dated tab. Then run `installReceiptTrigger` to enable processing approximately every 15 minutes. To disable it, remove the `processReceipts` trigger from the project's **Triggers** page.
+1. Create a standalone project at [script.google.com](https://script.google.com). Copy `Code.gs`, `ReceiptAi.gs`, `ReceiptParser.gs`, and `ReceiptLedger.gs` into four script files. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, then replace the manifest with `appsscript.json` from this repository. Change `timeZone` if needed. If you linked a standard Google Cloud project, enable the Gmail API and Drive API there as well.
+2. Under **Project Settings → Script properties**, set `RECEIPT_FOLDER_ID` to the ID after `/folders/` in your Drive URL and `RECEIPT_SHEET_ID` to the ID between `/d/` and `/edit` in your spreadsheet URL. The account running the script needs edit access to both. The script does not create a replacement spreadsheet or root folder if a destination is missing. Set `GEMINI_API_KEY` to an API key from [Google AI Studio](https://aistudio.google.com/apikey) whose project has billing turned on. On the paid tier, Google doesn't use your receipts to improve its products; on the free tier, it may. Optionally set `GEMINI_MODEL` to a specific model; the default is `gemini-flash-latest`.
+3. Run `setupReceipts` and authorize the requested Google permissions. It checks access to the configured resources and the current year's layout. If that tab exists, it adds any missing columns and removes dropdowns from its `who` column. To choose who can send receipts, add a `RECEIPT_SENDERS` script property listing the allowed From addresses, separated by commas (for example `alex@example.com, sam@example.com`). Emails from any other address are ignored. If the property isn't set, only emails from the Gmail account running the script are accepted. `setupReceipts` logs the `+hsa` address to send receipts to and the senders currently allowed. It also creates the Gmail label `Receipts/HSA` if it's missing and adds a Gmail filter that applies that label to emails from the allowed senders to the `+hsa` address, replacing the earlier subject `hsa` filter. The importer finds receipts by address, whether or not they're in the Inbox or labeled, and labels each one `Receipts/HSA` and `hsa-processed` once imported. Run `setupReceipts` again after changing `RECEIPT_SENDERS` to update the filter.
+4. Send yourself a **synthetic** receipt first, with a name on the first line and a sample file attached. Run `processReceipts` and check the Drive file and dated tab. Then run `installReceiptTrigger` to enable processing approximately every 15 minutes. To disable it, remove the `processReceipts` trigger from the project's **Triggers** page.
 
 ## Yearly tabs
 
@@ -56,8 +71,8 @@ The workflow only uploads code. If a change to `appsscript.json` adds permission
 
 ## Errors and privacy
 
-- Emails with missing or invalid fields, more than one file attachment, or no attachment (unless forwarded) are not imported. The execution log reports the problem; archive the rejected email and resend it with corrected fields and one attachment. Inline images are used only when the email has no regular attachment and isn't forwarded, so attach receipt photos as files.
+- Emails without a name on the first line, with invalid typed fields, more than one file attachment, or no attachment (unless forwarded) are not imported. The execution log reports the problem; archive the rejected email and resend it corrected. If the Gemini request fails, the email is retried on the next run. Inline images are used only when the email has no regular attachment and isn't forwarded, so attach receipt photos as files.
 - The Gmail message is labeled `hsa-processed` only after its ledger row is saved. Reruns reuse the Drive file and skip receipts whose Drive link is already in the **receipt link** column, so keep those links intact. Resending an already imported receipt in a new email can produce another row.
-- No AI, OCR, or Google Docs conversion is used. Keep the project, receipts folder, and ledger private. Do not commit receipts or ledger exports to this repository.
+- Unless you type all four fields, the receipt file and email text are sent to the Gemini API with your API key. Gemini's answers are treated as data, checked like typed values, and written as text so they can't run as formulas. Keep the project, receipts folder, and ledger private, and keep the API key in script properties only. Do not commit receipts or ledger exports to this repository.
 
 Run the local tests with `node --test test/receipts.test.cjs` (Node.js 18+). They use synthetic inputs and do not connect to Google.
