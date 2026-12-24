@@ -66,6 +66,10 @@ function fakeSheet(name, data, validation = null) {
     getRange: (row, column, rows, columns) => ({
       getDataValidations: () => Array.from({ length: rows }, (_, r) => [validated.get(row + r) || null]),
       setDataValidation: rule => { assert.equal(column, 2); validated.set(row, rule); },
+      setDataValidations: rules => {
+        assert.equal(column, 2);
+        rules.forEach(([rule], r) => validated.set(row + r, rule));
+      },
       getValues: () => values(row, column, rows, columns),
       getDisplayValues: () => values(row, column, rows, columns)
         .map(row => row.map(cell => String(cell).replace(/^'/, ''))),
@@ -216,6 +220,21 @@ test('writes the exact dropdown entry for who, regardless of case in the email',
   assert.deepEqual(tab.sheet.data.slice(2).map(row => row[1]), ['ALEX', 'Sam']);
   assert.equal(tab.sheet.validated.get(3), rule);
   assert.equal(tab.sheet.validated.get(4), rule);
+});
+
+test('adds the who dropdown to earlier rows that lack one', () => {
+  const { openReceiptTab_ } = load();
+  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
+  const rule = dropdown(['Alex', 'Sam']);
+  const sheet = fakeSheet('2026', [
+    headings,
+    ['2026-01-01', 'Sam', 'Old', 'Clinic', 5, '', 'link-1'],
+    ['2026-02-01', 'Alex', 'Old', 'Clinic', 5, '', 'link-2'],
+  ]);
+  sheet.validated.set(3, rule);
+  openReceiptTab_({ getSheetByName: () => sheet, getSheets: () => [sheet], getSpreadsheetTimeZone: () => 'UTC' }, '2026');
+  assert.equal(sheet.validated.get(2), rule);
+  assert.equal(sheet.validated.get(3), rule);
 });
 
 test('gives new rows a who dropdown in a new year tab', () => {

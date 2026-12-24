@@ -10,9 +10,12 @@ function setupReceipts() {
     const book = SpreadsheetApp.openById(sheetId);
     const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
     const { sheet, layout } = planReceiptTab_(book, year);
-    console.info(sheet
-      ? `Receipt tab ${year} has recognizable headers on row ${layout.headerRow}.`
-      : `Receipt tab ${year} will be created on the first import.`);
+    if (!sheet) {
+      console.info(`Receipt tab ${year} will be created on the first import.`);
+      return;
+    }
+    console.info(`Receipt tab ${year} has recognizable headers on row ${layout.headerRow}.`);
+    openReceiptTab_(book, year);
   });
 }
 

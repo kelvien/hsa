@@ -98,11 +98,29 @@ function openReceiptTab_(book, year) {
   const imported = new Set(count > 0
     ? sheet.getRange(headerRow + 1, columns.url + 1, count, 1).getValues().flat().map(receiptFileId_).filter(Boolean)
     : []);
-  // New rows reuse this tab's who dropdown, else the previous year's, else a Alex/Sam dropdown.
-  const whoRule = receiptWhoRule_(sheet, { headerRow, columns }) ||
-    (plan.template && receiptWhoRule_(plan.template, readReceiptLayout_(plan.template))) ||
-    SpreadsheetApp.newDataValidation().requireValueInList(['Alex', 'Sam'], true).build();
+  // Rows use this tab's who dropdown, else the previous year's, else a Alex/Sam dropdown.
+  let whoRule = receiptWhoRule_(sheet, { headerRow, columns });
+  let source = `tab ${year}`;
+  if (!whoRule && plan.template) {
+    whoRule = receiptWhoRule_(plan.template, readReceiptLayout_(plan.template));
+    source = `tab ${plan.template.getName()}`;
+  }
+  if (!whoRule) {
+    whoRule = SpreadsheetApp.newDataValidation().requireValueInList(['Alex', 'Sam'], true).build();
+    source = 'the default Alex/Sam list';
+  }
   const people = receiptDropdownValues_(whoRule);
+  console.log(`Using the who dropdown from ${source}: ${[...people.values()].join(', ')}`);
+  // Give earlier rows without a dropdown the same one, so every who cell shows it.
+  if (count > 0) {
+    const range = sheet.getRange(headerRow + 1, columns.who + 1, count, 1);
+    const rules = range.getDataValidations();
+    const missing = rules.filter(([rule]) => !rule).length;
+    if (missing) {
+      range.setDataValidations(rules.map(([rule]) => [rule || whoRule]));
+      console.log(`Added the who dropdown to ${missing} existing row(s) in tab ${year}.`);
+    }
+  }
   return { sheet, columns, imported, people, whoRule, timeZone: book.getSpreadsheetTimeZone() };
 }
 
