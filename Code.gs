@@ -1,0 +1,197 @@
+const RECEIPT_SUBJECT = 'hsa';
+const EXTRA_RECEIPT_SENDERS = [];
+const IMPORTED_LABEL = 'hsa-processed';
+
+function setupReceipts() {
+  withReceiptLock_(() => {
+    const { folderId, sheetId } = receiptSettings_();
+    DriveApp.getFolderById(folderId).getName();
+    const book = SpreadsheetApp.openById(sheetId);
+    const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
+    const { sheet, layout } = planReceiptTab_(book, year);
+    console.info(sheet
+      ? `Receipt tab ${year} has recognizable headers on row ${layout.headerRow}.`
+      : `Receipt tab ${year} will be created on the first import.`);
+  });
+}
+
+function installReceiptTrigger() {
+  withReceiptLock_(() => {
+    receiptSettings_();
+    if (!ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === 'processReceipts')) {
+      ScriptApp.newTrigger('processReceipts').timeBased().everyMinutes(15).create();
+    }
+  });
+}
+
+function processReceipts() {
+  withReceiptLock_(() => {
+    const { folderId, sheetId } = receiptSettings_();
+    const deadline = Date.now() + 4 * 60 * 1000;
+    const book = SpreadsheetApp.openById(sheetId);
+    const root = DriveApp.getFolderById(folderId);
+    const labelId = importedLabelId_();
+    const sender = Gmail.Users.getProfile('me').emailAddress.toLowerCase();
+    const extraSenders = EXTRA_RECEIPT_SENDERS.map(address => address.trim().toLowerCase());
+    if (extraSenders.some(address => !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+$/i.test(address))) {
+      throw new Error('EXTRA_RECEIPT_SENDERS must contain plain email addresses.');
+    }
+    const senders = new Set([sender, ...extraSenders]);
+    const senderQuery = extraSenders.length ? `{from:me ${extraSenders.map(address => `from:${address}`).join(' ')}}` : 'from:me';
+    const query = `in:inbox has:attachment ${senderQuery} subject:"${RECEIPT_SUBJECT}" -label:${IMPORTED_LABEL}`;
+    // Collect candidates before adding labels, which changes the search results.
+    const messages = [];
+    let pageToken;
+    do {
+      const page = Gmail.Users.Messages.list('me', { q: query, maxResults: 100, pageToken });
+      for (const { id } of page.messages || []) {
+        if (Date.now() >= deadline) break;
+        const metadata = Gmail.Users.Messages.get('me', id, {
+          format: 'metadata', metadataHeaders: ['Subject', 'From'],
+        });
+        if (isReceiptMessage_(metadata, senders)) messages.push(id);
+        if (messages.length >= 25) break;
+      }
+      pageToken = page.nextPageToken;
+    } while (pageToken && messages.length < 25 && Date.now() < deadline);
+    let failures = 0;
+    const years = new Map();
+    const folders = new Map();
+    for (const id of messages) {
+      if (Date.now() >= deadline) break;
+      try {
+        const message = Gmail.Users.Messages.get('me', id, { format: 'full' });
+        if (importReceiptMessage_(message, { book, root, years, folders, deadline })) {
+          Gmail.Users.Messages.modify({ addLabelIds: [labelId] }, 'me', id);
+        }
+      } catch (error) {
+        failures++;
+        if (error instanceof ReceiptLayoutError || error instanceof ReceiptInputError) console.error(error.message);
+        console.error('Receipt email failed to import; it remains eligible for retry. Gmail message ID: ' + id);
+      }
+    }
+    if (failures) throw new Error(`${failures} receipt email(s) failed. See the execution log for message IDs.`);
+  });
+}
+
+function isReceiptMessage_(message, senders) {
+  const headers = message.payload.headers || [];
+  const from = receiptHeader_(headers, 'From').trim();
+  const address = from.match(/<([^<>]+)>$/)?.[1] || from;
+  return senders.has(address.toLowerCase()) &&
+    receiptHeader_(headers, 'Subject').trim().toLowerCase() === RECEIPT_SUBJECT;
+}
+
+function receiptHeader_(headers, name) {
+  return headers.find(header => header.name.toLowerCase() === name.toLowerCase())?.value || '';
+}
+
+function importReceiptMessage_(message, { book, root, years, folders, deadline }) {
+  const [part, ...extraParts] = receiptParts_(message.payload);
+  if (!part || extraParts.length) {
+    throw new ReceiptInputError('Attach exactly one receipt as a file, not an inline image.');
+  }
+  if (Date.now() >= deadline) return false;
+  const fields = parseReceiptEmail_(receiptMessageText_(message));
+  if (fields.date > receiptDate_(message)) {
+    throw new ReceiptInputError('Set date: to the receipt date; it cannot be after the email was sent.');
+  }
+  const month = fields.date.slice(0, 7);
+  const [year, monthNumber] = month.split('-');
+  if (!years.has(year)) years.set(year, openReceiptTab_(book, year));
+  const tab = years.get(year);
+  if (!folders.has(month)) {
+    folders.set(month, receiptSubfolder_(receiptSubfolder_(root, year), monthNumber).getId());
+  }
+  const key = `${message.id}:${part.partId || 'root'}`;
+  const file = archiveReceipt_(folders.get(month), key,
+    () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, part.filename));
+  if (tab.imported.has(file.id)) return true;
+  appendReceipt_(tab, file.id, file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`, fields);
+  return true;
+}
+
+function receiptPartBytes_(messageId, part) {
+  const body = part.body.attachmentId
+    ? Gmail.Users.Messages.Attachments.get('me', messageId, part.body.attachmentId)
+    : part.body;
+  return Utilities.base64DecodeWebSafe(body.data);
+}
+
+function receiptMessageText_(message) {
+  const bodies = [];
+  function collect(part) {
+    if (part.filename || /^attachment\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim())) return;
+    if (['text/plain', 'text/html'].includes(part.mimeType) && (part.body?.data || part.body?.attachmentId)) {
+      bodies.push(part);
+    }
+    (part.parts || []).forEach(collect);
+  }
+  collect(message.payload);
+  const body = bodies.find(part => part.mimeType === 'text/plain') || bodies[0];
+  if (!body) throw new ReceiptInputError('Include date, who, provider, for, and cost in the body of the email.');
+  const mime = receiptHeader_(body.headers || [], 'Content-Type');
+  const charset = mime.match(/\bcharset\s*=\s*"?([\w-]+)/i)?.[1] || 'UTF-8';
+  const text = Utilities.newBlob(receiptPartBytes_(message.id, body)).getDataAsString(charset);
+  return body.mimeType === 'text/html' ? receiptHtmlText_(text) : text;
+}
+
+function receiptParts_(part) {
+  if (part.filename && (part.body?.attachmentId || part.body?.data) &&
+      !/^inline\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim())) {
+    return [part];
+  }
+  return (part.parts || []).flatMap(receiptParts_);
+}
+
+function archiveReceipt_(folderId, key, readBlob) {
+  const existing = Drive.Files.list({
+    q: `'${folderId}' in parents and trashed = false and appProperties has { key='receiptImportId' and value='${key}' }`,
+    fields: 'files(id,webViewLink)', pageSize: 1,
+  }).files || [];
+  if (existing.length) return existing[0];
+  const blob = readBlob();
+  return Drive.Files.create({
+    name: blob.getName(), parents: [folderId], appProperties: { receiptImportId: key },
+  }, blob, { fields: 'id,webViewLink' });
+}
+
+function receiptCellText_(value) {
+  return value ? "'" + value : '';
+}
+
+function receiptDate_(message) {
+  return Utilities.formatDate(new Date(Number(message.internalDate)), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+function receiptSubfolder_(parent, name) {
+  const matches = parent.getFoldersByName(name);
+  return matches.hasNext() ? matches.next() : parent.createFolder(name);
+}
+
+function importedLabelId_() {
+  const labels = Gmail.Users.Labels.list('me').labels || [];
+  const existing = labels.find(label => label.name.toLowerCase() === IMPORTED_LABEL);
+  return existing ? existing.id : Gmail.Users.Labels.create({ name: IMPORTED_LABEL }, 'me').id;
+}
+
+function receiptSettings_() {
+  const props = PropertiesService.getScriptProperties();
+  const folderId = props.getProperty('RECEIPT_FOLDER_ID');
+  const sheetId = props.getProperty('RECEIPT_SHEET_ID');
+  if (!folderId || !sheetId) {
+    throw new Error('Set the RECEIPT_FOLDER_ID and RECEIPT_SHEET_ID script properties to your existing destinations.');
+  }
+  return { folderId, sheetId };
+}
+
+function withReceiptLock_(run) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) throw new Error('Another receipt job is running. Try again after it finishes.');
+  try {
+    run();
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
