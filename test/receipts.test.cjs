@@ -10,7 +10,7 @@ const source = ['ReceiptParser.gs', 'ReceiptLedger.gs', 'Code.gs']
 
 function load(globals = {}) {
   return vm.runInNewContext(`${source}\n({
-    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
+    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, receiptParts_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
   });`, {
     SpreadsheetApp: { flush: () => {} },
     Utilities: { parseDate: date => new Date(`${date}T00:00:00Z`) },
@@ -251,8 +251,8 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
   const options = { book, root: folder('root'), years: new Map(), folders: new Map(), deadline: Infinity };
   assert.throws(() => importReceiptMessage_(message, options), /Sheet write failed/);
   writeFails = false;
-  assert.equal(importReceiptMessage_(message, options), true);
-  assert.equal(importReceiptMessage_(message, options), true);
+  assert.equal(importReceiptMessage_(message, options).added, true);
+  assert.equal(importReceiptMessage_(message, options).added, false);
   assert.deepEqual(createdFolders, ['root/2026', '2026/03']);
   assert.equal(archived.size, 1);
   const [headers, ...rows] = tab.data;
@@ -263,6 +263,19 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
   assert.deepEqual(row.slice(1), [
     'sam', "'=Description", "'=Clinic", 45, '', 'https://drive.google.com/file/d/receipt-file/view',
   ]);
+});
+
+test('accepts a single inline photo when there is no regular attachment', () => {
+  const { receiptParts_ } = load();
+  const inline = name => ({
+    partId: name, filename: `${name}.jpg`, mimeType: 'image/jpeg', body: { attachmentId: name },
+    headers: [{ name: 'Content-Disposition', value: 'inline' }],
+  });
+  const body = emailBody('date: 2026-03-07');
+  assert.equal(receiptParts_({ parts: [body, inline('photo')] }).map(part => part.partId).join(), 'photo');
+  const attached = { partId: 'pdf', filename: 'receipt.pdf', mimeType: 'application/pdf', body: { attachmentId: 'pdf' } };
+  assert.equal(receiptParts_({ parts: [body, inline('logo'), attached] }).map(part => part.partId).join(), 'pdf');
+  assert.equal(receiptParts_({ parts: [body, inline('one'), inline('two')] }).length, 2);
 });
 
 test('rejects a receipt date after the email was sent', () => {
@@ -286,8 +299,8 @@ test('rejects malformed or multiple-receipt emails before touching Drive or Shee
   const body = emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam\ncost: $45');
   const options = { deadline: Infinity };
   const message = parts => ({ payload: { parts } });
-  assert.throws(() => importReceiptMessage_(message([body]), options), /exactly one receipt/);
-  assert.throws(() => importReceiptMessage_(message([body, attachment, { ...attachment, partId: '2' }]), options), /exactly one receipt/);
+  assert.throws(() => importReceiptMessage_(message([body]), options), /exactly one receipt file or photo/);
+  assert.throws(() => importReceiptMessage_(message([body, attachment, { ...attachment, partId: '2' }]), options), /exactly one receipt file or photo/);
   assert.throws(() => importReceiptMessage_(
     message([emailBody('date: 2026-03-07\nwho: sam\nprovider: Clinic\nfor: Eye exam'), attachment]), options
   ), /positive USD/);

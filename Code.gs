@@ -50,15 +50,21 @@ function processReceipts() {
       }
       pageToken = page.nextPageToken;
     } while (pageToken && messages.length < 25 && Date.now() < deadline);
+    console.info(`Allowed senders: ${[...senders].join(', ')}. Found ${messages.length} new receipt email(s).`);
+    if (!messages.length) explainMissingReceipts_(senders);
     let failures = 0;
+    let imported = 0;
     const years = new Map();
     const folders = new Map();
     for (const id of messages) {
       if (Date.now() >= deadline) break;
       try {
         const message = Gmail.Users.Messages.get('me', id, { format: 'full' });
-        if (importReceiptMessage_(message, { book, root, years, folders, deadline })) {
+        const result = importReceiptMessage_(message, { book, root, years, folders, deadline });
+        if (result) {
           Gmail.Users.Messages.modify({ addLabelIds: [labelId] }, 'me', id);
+          imported++;
+          console.info(`${result.added ? 'Imported' : 'Already recorded'}: ${result.date} ${result.provider}, tab ${result.year}, ${result.url}`);
         }
       } catch (error) {
         failures++;
@@ -66,8 +72,32 @@ function processReceipts() {
         console.error('Receipt email failed to import; it remains eligible for retry. Gmail message ID: ' + id);
       }
     }
+    console.info(`Done: ${imported} imported, ${failures} failed.`);
     if (failures) throw new Error(`${failures} receipt email(s) failed. See the execution log for message IDs.`);
   });
+}
+
+// Logs why recent emails with the receipt subject were not picked up by the import search.
+function explainMissingReceipts_(senders) {
+  const { messages = [] } = Gmail.Users.Messages.list('me', {
+    q: `subject:"${RECEIPT_SUBJECT}" newer_than:30d -label:${IMPORTED_LABEL}`, maxResults: 10,
+  });
+  if (!messages.length) {
+    console.info(`No unprocessed emails with subject "${RECEIPT_SUBJECT}" from the last 30 days were found in this account.`);
+    return;
+  }
+  for (const { id } of messages) {
+    const message = Gmail.Users.Messages.get('me', id, { format: 'full' });
+    const headers = message.payload.headers || [];
+    const subject = receiptHeader_(headers, 'Subject').trim();
+    const address = receiptAddress_(receiptHeader_(headers, 'From'));
+    const problems = [];
+    if (subject.toLowerCase() !== RECEIPT_SUBJECT) problems.push(`subject is "${subject}", not exactly "${RECEIPT_SUBJECT}"`);
+    if (!senders.has(address)) problems.push(`sender ${address} is not in RECEIPT_SENDERS`);
+    if (!(message.labelIds || []).includes('INBOX')) problems.push('email is not in the Inbox');
+    if (receiptParts_(message.payload).length !== 1) problems.push('it needs exactly one attached file');
+    console.warn(`Skipped email ${id} (${receiptDate_(message)}): ${problems.join('; ') || 'not matched by Gmail search; try resending it'}.`);
+  }
 }
 
 // RECEIPT_SENDERS lists allowed From addresses; when it is unset, only the script owner's address is allowed.
@@ -82,10 +112,13 @@ function receiptSenders_(setting, ownAddress) {
 
 function isReceiptMessage_(message, senders) {
   const headers = message.payload.headers || [];
-  const from = receiptHeader_(headers, 'From').trim();
-  const address = from.match(/<([^<>]+)>$/)?.[1] || from;
-  return senders.has(address.toLowerCase()) &&
+  return senders.has(receiptAddress_(receiptHeader_(headers, 'From'))) &&
     receiptHeader_(headers, 'Subject').trim().toLowerCase() === RECEIPT_SUBJECT;
+}
+
+function receiptAddress_(from) {
+  const value = from.trim();
+  return (value.match(/<([^<>]+)>$/)?.[1] || value).toLowerCase();
 }
 
 function receiptHeader_(headers, name) {
@@ -95,7 +128,7 @@ function receiptHeader_(headers, name) {
 function importReceiptMessage_(message, { book, root, years, folders, deadline }) {
   const [part, ...extraParts] = receiptParts_(message.payload);
   if (!part || extraParts.length) {
-    throw new ReceiptInputError('Attach exactly one receipt as a file, not an inline image.');
+    throw new ReceiptInputError('Attach exactly one receipt file or photo.');
   }
   if (Date.now() >= deadline) return false;
   const fields = parseReceiptEmail_(receiptMessageText_(message));
@@ -112,9 +145,10 @@ function importReceiptMessage_(message, { book, root, years, folders, deadline }
   const key = `${message.id}:${part.partId || 'root'}`;
   const file = archiveReceipt_(folders.get(month), key,
     () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, part.filename));
-  if (tab.imported.has(file.id)) return true;
-  appendReceipt_(tab, file.id, file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`, fields);
-  return true;
+  const url = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
+  const summary = { date: fields.date, provider: fields.provider, year, url, added: !tab.imported.has(file.id) };
+  if (summary.added) appendReceipt_(tab, file.id, url, fields);
+  return summary;
 }
 
 function receiptPartBytes_(messageId, part) {
@@ -142,12 +176,16 @@ function receiptMessageText_(message) {
   return body.mimeType === 'text/html' ? receiptHtmlText_(text) : text;
 }
 
-function receiptParts_(part) {
-  if (part.filename && (part.body?.attachmentId || part.body?.data) &&
-      !/^inline\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim())) {
-    return [part];
-  }
-  return (part.parts || []).flatMap(receiptParts_);
+// Prefers regular attachments; falls back to inline photos and PDFs, which iPhone Mail uses for pictures.
+function receiptParts_(payload) {
+  const files = [];
+  (function collect(part) {
+    if (part.filename && (part.body?.attachmentId || part.body?.data)) files.push(part);
+    (part.parts || []).forEach(collect);
+  })(payload);
+  const isInline = part => /^inline\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim());
+  const attached = files.filter(part => !isInline(part));
+  return attached.length ? attached : files.filter(part => /^(image\/|application\/pdf$)/.test(part.mimeType || ''));
 }
 
 function archiveReceipt_(folderId, key, readBlob) {
