@@ -20,6 +20,10 @@ function load(globals = {}) {
 
 const fakeSpreadsheetApp = {
   flush: () => {},
+  newDataValidation: () => ({
+    requireValueInList(values) { this.values = values; return this; },
+    build() { return dropdown(this.values); },
+  }),
   DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE' },
 };
 
@@ -212,6 +216,24 @@ test('writes the exact dropdown entry for who, regardless of case in the email',
   assert.deepEqual(tab.sheet.data.slice(2).map(row => row[1]), ['ALEX', 'Sam']);
   assert.equal(tab.sheet.validated.get(3), rule);
   assert.equal(tab.sheet.validated.get(4), rule);
+});
+
+test('gives new rows a who dropdown in a new year tab', () => {
+  const { openReceiptTab_, appendReceipt_ } = load();
+  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
+  const fields = { date: '2027-01-05', who: 'sam', provider: 'Clinic', description: 'Exam', amount: 1, notes: '' };
+  const prior = ['2026-12-01', 'Sam', 'Old', 'Clinic', 5, '', 'link'];
+  const lastYear = dropdown(['Alex', 'SAM']);
+
+  const fromLastYear = openReceiptTab_(fakeBook({ '2026': [headings, prior] }, { '2026': lastYear }), '2027');
+  appendReceipt_(fromLastYear, 'a', 'link-a', fields);
+  assert.equal(fromLastYear.sheet.validated.get(2), lastYear);
+  assert.equal(fromLastYear.sheet.data[1][1], 'SAM');
+
+  const withoutDropdown = openReceiptTab_(fakeBook({ '2026': [headings, prior] }), '2027');
+  appendReceipt_(withoutDropdown, 'b', 'link-b', fields);
+  assert.equal(withoutDropdown.sheet.validated.get(2).getCriteriaValues()[0].join(), 'Alex,Sam');
+  assert.equal(withoutDropdown.sheet.data[1][1], 'Sam');
 });
 
 test('creates a new year tab once, using the prior year headings but no prior data', () => {

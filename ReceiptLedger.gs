@@ -55,7 +55,15 @@ function planReceiptTab_(book, year) {
   const layout = template ? readReceiptLayout_(template) : { headers: [], columns: {} };
   const headers = layout.headers.slice();
   while (headers.length && !headers[headers.length - 1]) headers.pop();
-  return { sheet: null, layout: { ...layout, headerRow: 1, headers } };
+  return { sheet: null, template, layout: { ...layout, headerRow: 1, headers } };
+}
+
+// Returns the most recent dropdown rule in a tab's who column, if any.
+function receiptWhoRule_(sheet, { headerRow, columns }) {
+  const count = sheet.getLastRow() - headerRow;
+  if (count <= 0 || columns.who === undefined) return null;
+  return sheet.getRange(headerRow + 1, columns.who + 1, count, 1)
+    .getDataValidations().flat().filter(Boolean).pop() || null;
 }
 
 function receiptFileId_(link) {
@@ -90,10 +98,10 @@ function openReceiptTab_(book, year) {
   const imported = new Set(count > 0
     ? sheet.getRange(headerRow + 1, columns.url + 1, count, 1).getValues().flat().map(receiptFileId_).filter(Boolean)
     : []);
-  // Reuse the most recent dropdown in the who column so new rows get the same dropdown.
-  const whoRule = count > 0
-    ? sheet.getRange(headerRow + 1, columns.who + 1, count, 1).getDataValidations().flat().filter(Boolean).pop() || null
-    : null;
+  // New rows reuse this tab's who dropdown, else the previous year's, else a Alex/Sam dropdown.
+  const whoRule = receiptWhoRule_(sheet, { headerRow, columns }) ||
+    (plan.template && receiptWhoRule_(plan.template, readReceiptLayout_(plan.template))) ||
+    SpreadsheetApp.newDataValidation().requireValueInList(['Alex', 'Sam'], true).build();
   const people = receiptDropdownValues_(whoRule);
   return { sheet, columns, imported, people, whoRule, timeZone: book.getSpreadsheetTimeZone() };
 }
