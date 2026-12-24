@@ -90,13 +90,30 @@ function openReceiptTab_(book, year) {
   const imported = new Set(count > 0
     ? sheet.getRange(headerRow + 1, columns.url + 1, count, 1).getValues().flat().map(receiptFileId_).filter(Boolean)
     : []);
-  return { sheet, columns, imported, timeZone: book.getSpreadsheetTimeZone() };
+  const people = receiptDropdownValues_(sheet.getRange(headerRow + 1, columns.who + 1));
+  return { sheet, columns, imported, people, timeZone: book.getSpreadsheetTimeZone() };
 }
 
-function appendReceipt_({ sheet, columns, imported, timeZone }, fileId, url, fields) {
+// Maps lowercase names to the exact entries in the who column's dropdown, if it has one.
+function receiptDropdownValues_(cell) {
+  const rule = cell.getDataValidation();
+  if (!rule) return new Map();
+  const type = rule.getCriteriaType();
+  const [source] = rule.getCriteriaValues();
+  let values = [];
+  if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) values = source;
+  if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE) values = source.getValues().flat();
+  return new Map(values.map(String).filter(Boolean).map(value => [value.trim().toLowerCase(), value]));
+}
+
+function receiptPerson_(people, who) {
+  return people.get(who) || who.charAt(0).toUpperCase() + who.slice(1);
+}
+
+function appendReceipt_({ sheet, columns, imported, people, timeZone }, fileId, url, fields) {
   const cells = {
     date: Utilities.parseDate(fields.date, timeZone, 'yyyy-MM-dd'),
-    who: fields.who,
+    who: receiptPerson_(people, fields.who),
     description: receiptCellText_(fields.description),
     provider: receiptCellText_(fields.provider),
     amount: fields.amount,

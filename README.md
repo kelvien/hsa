@@ -23,9 +23,9 @@ The receipt date decides where everything goes: the original file is saved under
 
 | date | who | description | provider | cost | notes | receipt link |
 |---|---|---|---|---|---|---|
-| receipt date | `who` | `for` | `provider` | `cost` as a number | `notes` | link to the saved file in Drive |
+| receipt date | `Alex` or `Sam` | `for` | `provider` | `cost` as a number | `notes` | link to the saved file in Drive |
 
-Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right.
+Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. If the `who` column has a dropdown, the script writes the matching dropdown entry, so `who: SAM` in the email becomes the `Sam` option. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
 
 ## Set up in your Google account
 

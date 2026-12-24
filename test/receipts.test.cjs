@@ -10,16 +10,25 @@ const source = ['ReceiptParser.gs', 'ReceiptLedger.gs', 'Code.gs']
 
 function load(globals = {}) {
   return vm.runInNewContext(`${source}\n({
-    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, receiptParts_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
+    parseReceiptEmail_, receiptMessageText_, isReceiptMessage_, receiptSenders_, receiptParts_, receiptFileName_, importReceiptMessage_, openReceiptTab_, appendReceipt_,
   });`, {
-    SpreadsheetApp: { flush: () => {} },
+    SpreadsheetApp: fakeSpreadsheetApp,
     Utilities: { parseDate: date => new Date(`${date}T00:00:00Z`) },
     ...globals,
   });
 }
 
-function fakeBook(tabs) {
-  const sheets = new Map(Object.entries(tabs).map(([name, data]) => [name, fakeSheet(name, data)]));
+const fakeSpreadsheetApp = {
+  flush: () => {},
+  DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE' },
+};
+
+function dropdown(values) {
+  return { getCriteriaType: () => 'VALUE_IN_LIST', getCriteriaValues: () => [values] };
+}
+
+function fakeBook(tabs, validations = {}) {
+  const sheets = new Map(Object.entries(tabs).map(([name, data]) => [name, fakeSheet(name, data, validations[name])]));
   return {
     getSheetByName: name => sheets.get(name) || null,
     getSheets: () => [...sheets.values()],
@@ -33,7 +42,7 @@ function fakeBook(tabs) {
   };
 }
 
-function fakeSheet(name, data) {
+function fakeSheet(name, data, validation = null) {
   function values(row, column, rows, columns) {
     return Array.from({ length: rows }, (_, r) => Array.from(
       { length: columns }, (_, c) => data[row + r - 1]?.[column + c - 1] ?? ''
@@ -48,6 +57,7 @@ function fakeSheet(name, data) {
     setFrozenRows: () => {},
     appendRow: row => data.push([...row]),
     getRange: (row, column, rows, columns) => ({
+      getDataValidation: () => validation,
       getValues: () => values(row, column, rows, columns),
       getDisplayValues: () => values(row, column, rows, columns)
         .map(row => row.map(cell => String(cell).replace(/^'/, ''))),
@@ -180,9 +190,20 @@ test('fills your existing columns in order and recognizes already imported recei
   assert.equal(inserted.length, 7);
   assert.equal(inserted[0].toISOString().slice(0, 10), '2026-03-07');
   assert.deepEqual(inserted.slice(1), [
-    'alex', "'Dental exam", "'Bright Smiles", 80, "'Cleaning", 'https://drive.google.com/file/d/new-file/view',
+    'Alex', "'Dental exam", "'Bright Smiles", 80, "'Cleaning", 'https://drive.google.com/file/d/new-file/view',
   ]);
   assert.equal(openReceiptTab_(book, '2026').imported.has('new-file'), true);
+});
+
+test('writes the exact dropdown entry for who, regardless of case in the email', () => {
+  const { openReceiptTab_, appendReceipt_ } = load();
+  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
+  const book = fakeBook({ '2026': [headings] }, { '2026': dropdown(['ALEX', 'Sam']) });
+  const tab = openReceiptTab_(book, '2026');
+  const fields = who => ({ date: '2026-03-07', who, provider: 'Clinic', description: 'Exam', amount: 1, notes: '' });
+  appendReceipt_(tab, 'a', 'link-a', fields('alex'));
+  appendReceipt_(tab, 'b', 'link-b', fields('sam'));
+  assert.deepEqual(tab.sheet.data.slice(1).map(row => row[1]), ['ALEX', 'Sam']);
 });
 
 test('creates a new year tab once, using the prior year headings but no prior data', () => {
@@ -228,13 +249,14 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
       create: metadata => {
         assert.deepEqual([...metadata.parents], ['03']);
         const file = { id: 'receipt-file', webViewLink: 'https://drive.google.com/file/d/receipt-file/view' };
+        assert.equal(metadata.name, '2026-03-07_=Clinic_=Description.pdf');
         assert.equal(archived.has(metadata.appProperties.receiptImportId), false);
         archived.set(metadata.appProperties.receiptImportId, file);
         return file;
       },
     } },
     Session: { getScriptTimeZone: () => 'America/Chicago' },
-    SpreadsheetApp: { flush: () => {} },
+    SpreadsheetApp: fakeSpreadsheetApp,
     Utilities: {
       formatDate: date => date.toISOString().slice(0, 10),
       parseDate: date => new Date(`${date}T00:00:00Z`),
@@ -275,7 +297,7 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
   const row = rows[0];
   assert.equal(row[0].toISOString().slice(0, 10), '2026-03-07');
   assert.deepEqual(row.slice(1), [
-    'sam', "'=Description", "'=Clinic", 45, '', 'https://drive.google.com/file/d/receipt-file/view',
+    'Sam', "'=Description", "'=Clinic", 45, '', 'https://drive.google.com/file/d/receipt-file/view',
   ]);
 });
 
@@ -290,6 +312,13 @@ test('accepts a single inline photo when there is no regular attachment', () => 
   const attached = { partId: 'pdf', filename: 'receipt.pdf', mimeType: 'application/pdf', body: { attachmentId: 'pdf' } };
   assert.equal(receiptParts_({ parts: [body, inline('logo'), attached] }).map(part => part.partId).join(), 'pdf');
   assert.equal(receiptParts_({ parts: [body, inline('one'), inline('two')] }).length, 2);
+});
+
+test('names the archived file date_provider_for and keeps the extension', () => {
+  const { receiptFileName_ } = load();
+  const fields = { date: '2026-12-24', provider: 'Bright / Smiles: Dental', description: 'Dental exam?' };
+  assert.equal(receiptFileName_(fields, 'IMG_1234.JPG'), '2026-12-24_Bright Smiles Dental_Dental exam.jpg');
+  assert.equal(receiptFileName_(fields, 'no-extension'), '2026-12-24_Bright Smiles Dental_Dental exam');
 });
 
 test('rejects a receipt date after the email was sent', () => {

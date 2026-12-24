@@ -147,7 +147,7 @@ function importReceiptMessage_(message, { book, root, years, folders, deadline }
   }
   const key = `${message.id}:${part.partId || 'root'}`;
   const file = archiveReceipt_(folders.get(month), key,
-    () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, part.filename));
+    () => Utilities.newBlob(receiptPartBytes_(message.id, part), part.mimeType, receiptFileName_(fields, part.filename)));
   const url = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
   const summary = { date: fields.date, provider: fields.provider, year, url, added: !tab.imported.has(file.id) };
   if (summary.added) appendReceipt_(tab, file.id, url, fields);
@@ -196,6 +196,14 @@ function receiptParts_(payload) {
   const isInline = part => /^inline\b/i.test(receiptHeader_(part.headers || [], 'Content-Disposition').trim());
   const attached = files.filter(part => !isInline(part));
   return attached.length ? attached : files.filter(part => /^(image\/|application\/pdf$)/.test(part.mimeType || ''));
+}
+
+// Names the archived file "date_provider_for", keeping the original extension.
+function receiptFileName_(fields, originalName) {
+  const clean = value => value.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const extension = (originalName || '').match(/\.[A-Za-z0-9]{1,8}$/)?.[0].toLowerCase() || '';
+  const name = [fields.date, clean(fields.provider), clean(fields.description)].join('_').slice(0, 180).trim();
+  return name + extension;
 }
 
 function archiveReceipt_(folderId, key, readBlob) {
