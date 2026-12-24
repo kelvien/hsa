@@ -42,7 +42,9 @@ function fakeBook(tabs, validations = {}) {
   };
 }
 
+// validation applies to existing data rows only, like a dropdown that was set on a fixed range.
 function fakeSheet(name, data, validation = null) {
+  const validated = new Map(validation ? data.slice(1).map((_, index) => [index + 2, validation]) : []);
   function values(row, column, rows, columns) {
     return Array.from({ length: rows }, (_, r) => Array.from(
       { length: columns }, (_, c) => data[row + r - 1]?.[column + c - 1] ?? ''
@@ -50,6 +52,7 @@ function fakeSheet(name, data, validation = null) {
   }
   return {
     data,
+    validated,
     getName: () => name,
     getLastRow: () => data.length,
     getLastColumn: () => Math.max(0, ...data.map(row => row.length)),
@@ -57,7 +60,8 @@ function fakeSheet(name, data, validation = null) {
     setFrozenRows: () => {},
     appendRow: row => data.push([...row]),
     getRange: (row, column, rows, columns) => ({
-      getDataValidation: () => validation,
+      getDataValidations: () => Array.from({ length: rows }, (_, r) => [validated.get(row + r) || null]),
+      setDataValidation: rule => { assert.equal(column, 2); validated.set(row, rule); },
       getValues: () => values(row, column, rows, columns),
       getDisplayValues: () => values(row, column, rows, columns)
         .map(row => row.map(cell => String(cell).replace(/^'/, ''))),
@@ -198,12 +202,16 @@ test('fills your existing columns in order and recognizes already imported recei
 test('writes the exact dropdown entry for who, regardless of case in the email', () => {
   const { openReceiptTab_, appendReceipt_ } = load();
   const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
-  const book = fakeBook({ '2026': [headings] }, { '2026': dropdown(['ALEX', 'Sam']) });
+  const rule = dropdown(['ALEX', 'Sam']);
+  const prior = ['2026-01-02', 'Sam', 'Old', 'Clinic', 5, '', 'https://drive.google.com/file/d/old/view'];
+  const book = fakeBook({ '2026': [headings, prior] }, { '2026': rule });
   const tab = openReceiptTab_(book, '2026');
   const fields = who => ({ date: '2026-03-07', who, provider: 'Clinic', description: 'Exam', amount: 1, notes: '' });
   appendReceipt_(tab, 'a', 'link-a', fields('alex'));
   appendReceipt_(tab, 'b', 'link-b', fields('sam'));
-  assert.deepEqual(tab.sheet.data.slice(1).map(row => row[1]), ['ALEX', 'Sam']);
+  assert.deepEqual(tab.sheet.data.slice(2).map(row => row[1]), ['ALEX', 'Sam']);
+  assert.equal(tab.sheet.validated.get(3), rule);
+  assert.equal(tab.sheet.validated.get(4), rule);
 });
 
 test('creates a new year tab once, using the prior year headings but no prior data', () => {

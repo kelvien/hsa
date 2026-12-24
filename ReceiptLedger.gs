@@ -90,13 +90,16 @@ function openReceiptTab_(book, year) {
   const imported = new Set(count > 0
     ? sheet.getRange(headerRow + 1, columns.url + 1, count, 1).getValues().flat().map(receiptFileId_).filter(Boolean)
     : []);
-  const people = receiptDropdownValues_(sheet.getRange(headerRow + 1, columns.who + 1));
-  return { sheet, columns, imported, people, timeZone: book.getSpreadsheetTimeZone() };
+  // Reuse the most recent dropdown in the who column so new rows get the same dropdown.
+  const whoRule = count > 0
+    ? sheet.getRange(headerRow + 1, columns.who + 1, count, 1).getDataValidations().flat().filter(Boolean).pop() || null
+    : null;
+  const people = receiptDropdownValues_(whoRule);
+  return { sheet, columns, imported, people, whoRule, timeZone: book.getSpreadsheetTimeZone() };
 }
 
 // Maps lowercase names to the exact entries in the who column's dropdown, if it has one.
-function receiptDropdownValues_(cell) {
-  const rule = cell.getDataValidation();
+function receiptDropdownValues_(rule) {
   if (!rule) return new Map();
   const type = rule.getCriteriaType();
   const [source] = rule.getCriteriaValues();
@@ -110,7 +113,7 @@ function receiptPerson_(people, who) {
   return people.get(who) || who.charAt(0).toUpperCase() + who.slice(1);
 }
 
-function appendReceipt_({ sheet, columns, imported, people, timeZone }, fileId, url, fields) {
+function appendReceipt_({ sheet, columns, imported, people, whoRule, timeZone }, fileId, url, fields) {
   const cells = {
     date: Utilities.parseDate(fields.date, timeZone, 'yyyy-MM-dd'),
     who: receiptPerson_(people, fields.who),
@@ -123,6 +126,7 @@ function appendReceipt_({ sheet, columns, imported, people, timeZone }, fileId, 
   const row = Array(Math.max(...Object.values(columns)) + 1).fill('');
   for (const [field, value] of Object.entries(cells)) row[columns[field]] = value;
   sheet.appendRow(row);
+  if (whoRule) sheet.getRange(sheet.getLastRow(), columns.who + 1).setDataValidation(whoRule);
   SpreadsheetApp.flush();
   imported.add(fileId);
 }
