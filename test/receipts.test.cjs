@@ -33,17 +33,21 @@ function dropdown(values) {
 
 function fakeBook(tabs, validations = {}) {
   const sheets = new Map(Object.entries(tabs).map(([name, data]) => [name, fakeSheet(name, data, validations[name])]));
-  return {
+  const book = {
+    inserted: [],
     getSheetByName: name => sheets.get(name) || null,
     getSheets: () => [...sheets.values()],
     getSpreadsheetTimeZone: () => 'UTC',
-    insertSheet: name => {
+    insertSheet: (name, index, { template } = {}) => {
       assert.equal(sheets.has(name), false);
-      const sheet = fakeSheet(name, []);
+      const sheet = fakeSheet(name, template ? template.data.map(row => [...row]) : []);
+      if (template) template.validated.forEach((rule, row) => sheet.validated.set(row, rule));
       sheets.set(name, sheet);
+      book.inserted.push({ name, index, template: template?.getName() });
       return sheet;
     },
   };
+  return book;
 }
 
 // validation applies to existing data rows only, like a dropdown that was set on a fixed range.
@@ -253,6 +257,28 @@ test('gives new rows a who dropdown in a new year tab', () => {
   appendReceipt_(withoutDropdown, 'b', 'link-b', fields);
   assert.equal(withoutDropdown.sheet.validated.get(2).getCriteriaValues()[0].join(), 'Alex,Sam');
   assert.equal(withoutDropdown.sheet.data[1][1], 'Sam');
+});
+
+test('creates a new year tab as the second tab, copied from the Template tab', () => {
+  const { openReceiptTab_, appendReceipt_ } = load();
+  const headings = ['date', 'who', 'description', 'provider', 'cost', 'notes', 'receipt link'];
+  const rule = dropdown(['Alex', 'SAM']);
+  const book = fakeBook({
+    Template: [['HSA receipts'], headings],
+    '2026': [headings, ['2026-12-01', 'Sam', 'Old', 'Clinic', 5, '', 'link']],
+  });
+  book.getSheetByName('Template').validated.set(3, rule);
+
+  const tab = openReceiptTab_(book, '2027');
+  appendReceipt_(tab, 'a', 'link-a', {
+    date: '2027-01-05', who: 'sam', provider: 'Clinic', description: 'Exam', amount: 1, notes: '',
+  });
+
+  assert.equal(JSON.stringify(book.inserted), JSON.stringify([{ name: '2027', index: 1, template: 'Template' }]));
+  assert.equal(tab.sheet.data[0][0], 'HSA receipts');
+  assert.equal(tab.sheet.data[1].join(), headings.join());
+  assert.equal(tab.sheet.data[2][1], 'SAM');
+  assert.equal(tab.sheet.validated.get(3), rule);
 });
 
 test('creates a new year tab once, using the prior year headings but no prior data', () => {

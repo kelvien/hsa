@@ -25,7 +25,7 @@ The receipt date decides where everything goes: the original file is saved under
 |---|---|---|---|---|---|---|
 | receipt date | `Alex` or `Sam` | `for` | `provider` | `cost` as a number | `notes` | link to the saved file in Drive |
 
-Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. Every `who` cell gets the dropdown from the tab's latest row that has one, or from the previous year's tab, or a `Alex`/`Sam` dropdown if neither has one. Rows without a dropdown get it on the next import. The script writes the matching dropdown entry, so `who: SAM` in the email becomes the `Sam` option. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
+Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. Every `who` cell gets the dropdown from the tab's latest row that has one, or from the `Template` tab (or the previous year's tab if there's no `Template`), or a `Alex`/`Sam` dropdown if none has one. Rows without a dropdown get it on the next import. The script writes the matching dropdown entry, so `who: SAM` in the email becomes the `Sam` option. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
 
 ## Set up in your Google account
 
@@ -37,7 +37,7 @@ Column names are matched case-insensitively, so your existing headers work in an
 ## Yearly tabs
 
 - Existing tabs must be named with the four-digit year, such as `2026`. The importer looks for one recognizable description and amount header row in the first 20 rows. It reuses matching columns in their existing order, appends rows below existing content, and adds any missing columns on the right. If it can't identify the layout unambiguously, it leaves the tab and email unmodified and reports the year in the execution log.
-- For a missing year, the importer creates the tab on the first receipt and copies the column headings from the most recent prior populated year tab (or another populated year tab for older backfills). It does not copy records or formulas. If there are no populated year tabs, it uses `Date, Who, Description, Provider, Cost, Notes, Receipt link`. Existing summary formulas are not changed; check whether fixed-range formulas include newly appended rows.
+- For a missing year, the importer creates the tab on the first receipt as the second tab. If the sheet has a tab named `Template`, the new tab is a full copy of it, including formatting, formulas, and dropdowns, so keep the `Template` tab free of receipt rows. Its header row must have recognizable description and cost columns. Without a `Template` tab, the importer copies only the column headings from the most recent prior populated year tab (or another populated year tab for older backfills), or uses `Date, Who, Description, Provider, Cost, Notes, Receipt link` if there are none. Existing summary formulas are not changed; check whether fixed-range formulas include newly appended rows.
 
 ## Deploy with GitHub Actions
 

@@ -48,6 +48,9 @@ function readReceiptLayout_(sheet) {
 function planReceiptTab_(book, year) {
   const sheet = book.getSheetByName(year);
   if (sheet) return { sheet, layout: readReceiptLayout_(sheet) };
+  // New year tabs are copies of the Template tab when the sheet has one.
+  const named = book.getSheets().find(tab => tab.getName().trim().toLowerCase() === 'template');
+  if (named) return { sheet: null, template: named, copy: true, layout: readReceiptLayout_(named) };
   const yearlyTabs = book.getSheets()
     .filter(tab => /^\d{4}$/.test(tab.getName()) && tab.getLastRow())
     .sort((left, right) => right.getName().localeCompare(left.getName()));
@@ -58,10 +61,11 @@ function planReceiptTab_(book, year) {
   return { sheet: null, template, layout: { ...layout, headerRow: 1, headers } };
 }
 
-// Returns the most recent dropdown rule in a tab's who column, if any.
+// Returns the most recent dropdown rule in a tab's who column, if any. An empty tab is checked on
+// the first row below the header, where a copied Template tab keeps its dropdown.
 function receiptWhoRule_(sheet, { headerRow, columns }) {
-  const count = sheet.getLastRow() - headerRow;
-  if (count <= 0 || columns.who === undefined) return null;
+  if (columns.who === undefined) return null;
+  const count = Math.max(sheet.getLastRow() - headerRow, 1);
   return sheet.getRange(headerRow + 1, columns.who + 1, count, 1)
     .getDataValidations().flat().filter(Boolean).pop() || null;
 }
@@ -73,7 +77,10 @@ function receiptFileId_(link) {
 function openReceiptTab_(book, year) {
   const plan = planReceiptTab_(book, year);
   const isNew = !plan.sheet;
-  const sheet = plan.sheet || book.insertSheet(year);
+  // New year tabs go second, right after the Template tab.
+  const sheet = plan.sheet || (plan.copy
+    ? book.insertSheet(year, 1, { template: plan.template })
+    : book.insertSheet(year, 1));
   const { headerRow, headers, columns } = plan.layout;
   const additions = [];
   for (const [field, [heading]] of Object.entries(RECEIPT_COLUMNS)) {
@@ -86,7 +93,7 @@ function openReceiptTab_(book, year) {
     const maxColumns = sheet.getMaxColumns();
     sheet.insertColumnsAfter(maxColumns, lastColumn - maxColumns);
   }
-  if (isNew || !headers.length) {
+  if ((isNew && !plan.copy) || !headers.length) {
     sheet.getRange(headerRow, 1, 1, lastColumn)
       .setValues([[...headers.map(receiptCellText_), ...additions]]);
     sheet.setFrozenRows(headerRow);

@@ -9,9 +9,11 @@ function setupReceipts() {
     console.info(`Accepting receipt emails from: ${[...allowed].join(', ')}`);
     const book = SpreadsheetApp.openById(sheetId);
     const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
-    const { sheet, layout } = planReceiptTab_(book, year);
+    const { sheet, layout, template, copy } = planReceiptTab_(book, year);
     if (!sheet) {
-      console.info(`Receipt tab ${year} will be created on the first import.`);
+      console.info(`Receipt tab ${year} will be created on the first import${copy
+        ? ` as a copy of tab ${template.getName()}`
+        : template ? ` with the headers of tab ${template.getName()}` : ''}.`);
       return;
     }
     console.info(`Receipt tab ${year} has recognizable headers on row ${layout.headerRow}.`);
