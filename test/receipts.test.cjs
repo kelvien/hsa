@@ -161,7 +161,7 @@ test('requires the exact subject, regardless of case, and an allowed sender', ()
   for (const subject of ['hsa', 'HSA', 'HsA']) {
     assert.equal(isReceiptMessage_(message(subject, 'Me <ME@example.test>'), allowed), true);
   }
-  for (const subject of ['HSA Receipt', 'Re: hsa', 'my hsa']) {
+  for (const subject of ['HSA Receipt', 'Re: hsa', 'Fwd: HSA', 'my hsa', 'hsa!']) {
     assert.equal(isReceiptMessage_(message(subject, 'me@example.test'), allowed), false);
   }
   assert.equal(isReceiptMessage_(message('hsa', 'someone@example.test'), allowed), false);
