@@ -14,8 +14,13 @@ function load(globals = {}) {
   });`, {
     SpreadsheetApp: fakeSpreadsheetApp,
     Utilities: { parseDate: date => new Date(`${date}T00:00:00Z`) },
+    PropertiesService: fakeProperties({ RECEIPT_PEOPLE: 'Alex, Sam' }),
     ...globals,
   });
+}
+
+function fakeProperties(values) {
+  return { getScriptProperties: () => ({ getProperty: name => values[name] ?? null }) };
 }
 
 const fakeSpreadsheetApp = {
@@ -315,7 +320,7 @@ test('files by receipt date, reuses the archive after a failed sheet write, and 
         return file;
       },
     } },
-    Session: { getScriptTimeZone: () => 'America/Chicago' },
+    Session: { getScriptTimeZone: () => 'UTC' },
     SpreadsheetApp: fakeSpreadsheetApp,
     Utilities: {
       formatDate: date => date.toISOString().slice(0, 10),

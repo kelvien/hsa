@@ -1,6 +1,3 @@
-// Known names are written to the sheet spelled as here, whatever the case in the email. Any other
-// name is written as typed.
-const RECEIPT_PEOPLE = ['Alex', 'Sam'];
 const RECEIPT_FIELD_LINE = /^[ \t]*(date|who|provider|for|cost|notes)[ \t]*:[ \t]*(.*)$/i;
 
 // Gmail, Apple Mail, and Outlook start forwarded content with one of these lines.
@@ -20,8 +17,15 @@ function receiptFirstLine_(text) {
   return (receiptOwnText_(text).split(/\r\n?|\n/).find(line => line.trim()) || '').trim();
 }
 
+// The optional RECEIPT_PEOPLE script property lists names, separated by commas, that are written to
+// the sheet spelled as listed, whatever the case in the email. Any other name is written as typed.
+function receiptPeople_() {
+  return (PropertiesService.getScriptProperties().getProperty('RECEIPT_PEOPLE') || '')
+    .split(',').map(name => name.trim()).filter(Boolean);
+}
+
 function receiptPerson_(value) {
-  return RECEIPT_PEOPLE.find(name => name.toLowerCase() === String(value || '').trim().toLowerCase());
+  return receiptPeople_().find(name => name.toLowerCase() === String(value || '').trim().toLowerCase());
 }
 
 // Any name is accepted; known names get the spelling from RECEIPT_PEOPLE.

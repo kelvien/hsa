@@ -1,6 +1,6 @@
 # HSA receipt importer
 
-Send receipts to your Gmail address with `+hsa` added before the `@`, such as `you+hsa@gmail.com`. Gmail delivers these to your normal inbox, and only emails sent to this address (in To, Cc, or Bcc) from an allowed sender are processed. The subject can be anything. The **first line of the body** is who it's for, such as `alex`, `sam`, or anyone else's name, up to 100 characters.
+Send receipts to your Gmail address with `+hsa` added before the `@`, such as `you+hsa@gmail.com`. Gmail delivers these to your normal inbox, and only emails sent to this address (in To, Cc, or Bcc) from an allowed sender are processed. The subject can be anything. The **first line of the body** is who it's for, such as `alex` or any other name, up to 100 characters.
 
 - **Email it yourself** with the receipt attached as a file.
 - **Forward a receipt email** to that address. Type the name above the forwarded part.
@@ -33,22 +33,22 @@ When Gemini can't read a value, the cell is left blank and the notes column says
 To avoid retyping the start, bookmark this link or add it to your phone's home screen. Replace `YOUR_GMAIL` with your Gmail name first. It opens a new email to the `+hsa` address with the name line started; change the name if needed and attach the receipt.
 
 ```text
-mailto:YOUR_GMAIL%2Bhsa@gmail.com?subject=hsa&body=alex%0A
+mailto:YOUR_GMAIL%2Bhsa@gmail.com?subject=hsa&body=NAME%0A
 ```
 
 The receipt date decides where everything goes: the original file is saved under `YYYY/MM` in your configured Drive folder, and the `YYYY` tab in your spreadsheet gets one row filling these columns:
 
 | date | who | description | provider | cost | notes | receipt link |
 |---|---|---|---|---|---|---|
-| receipt date | `Alex` or `Sam` | `for` | `provider` | `cost` as a number | `notes` and AI checks | link to the saved file in Drive |
+| receipt date | name from the first line | `for` | `provider` | `cost` as a number | `notes` and AI checks | link to the saved file in Drive |
 
-Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. The name on the first line (or a `who:` line, if the first line is a field) is written to the `who` column as plain text. Names in `RECEIPT_PEOPLE` at the top of `ReceiptParser.gs` (currently `Alex` and `Sam`) are matched in any case and spelled as in that list, so `SAM` becomes `Sam`; any other name is written as typed. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
+Column names are matched case-insensitively, so your existing headers work in any order. If a tab is missing one of these columns, it is added on the right. The name on the first line (or a `who:` line, if the first line is a field) is written to the `who` column as plain text. To keep names spelled consistently, set the optional `RECEIPT_PEOPLE` script property to names separated by commas, such as `Alex, Sam`. Those names are matched in any case and written as listed, so `SAM` becomes `Sam`; any other name is written as typed. The saved file is renamed `date_provider_for` with its original extension, for example `2026-12-24_Bright Smiles Dental_Dental exam.pdf`.
 
 ## Set up in your Google account
 
-1. Create a standalone project at [script.google.com](https://script.google.com). Copy `Code.gs`, `ReceiptAi.gs`, `ReceiptParser.gs`, and `ReceiptLedger.gs` into four script files. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, then replace the manifest with `appsscript.json` from this repository. Change `timeZone` if needed. If you linked a standard Google Cloud project, enable the Gmail API and Drive API there as well.
+1. Create a standalone project at [script.google.com](https://script.google.com). Copy `Code.gs`, `ReceiptAi.gs`, `ReceiptParser.gs`, and `ReceiptLedger.gs` into four script files. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, then replace the manifest with `appsscript.json` from this repository. Set `timeZone` to your time zone, such as `America/Chicago`. If you linked a standard Google Cloud project, enable the Gmail API and Drive API there as well.
 2. Under **Project Settings → Script properties**, set `RECEIPT_FOLDER_ID` to the ID after `/folders/` in your Drive URL and `RECEIPT_SHEET_ID` to the ID between `/d/` and `/edit` in your spreadsheet URL. The account running the script needs edit access to both. The script does not create a replacement spreadsheet or root folder if a destination is missing. Set `GCP_PROJECT_ID` to the ID of a Google Cloud project with billing turned on and the **Vertex AI API** enabled (in Google Cloud console, **APIs & Services → Enable APIs and services → Vertex AI API**). Gemini runs on Vertex AI in that project, billed monthly to its Cloud Billing account with no prepaid credits, and Google Cloud doesn't use your receipts to train its models. The script signs in as the Google account that runs it, which needs the **Vertex AI User** role (or Owner) on the project. Optionally set `GEMINI_MODEL` (default `gemini-3.8-flash`) or `GEMINI_LOCATION` (default `global`, or a region such as `us-central1`).
-3. Run `setupReceipts` and authorize the requested Google permissions. It checks access to the configured resources and the current year's layout. If that tab exists, it adds any missing columns and removes dropdowns from its `who` column. To choose who can send receipts, add a `RECEIPT_SENDERS` script property listing the allowed From addresses, separated by commas (for example `alex@example.com, sam@example.com`). Emails from any other address are ignored. If the property isn't set, only emails from the Gmail account running the script are accepted. `setupReceipts` logs the `+hsa` address to send receipts to and the senders currently allowed. It also creates the Gmail label `Receipts/HSA` if it's missing and adds a Gmail filter that applies that label to emails from the allowed senders to the `+hsa` address, replacing the earlier subject `hsa` filter. The importer finds receipts by address, whether or not they're in the Inbox or labeled, and labels each one `Receipts/HSA` and `hsa-processed` once imported. Run `setupReceipts` again after changing `RECEIPT_SENDERS` to update the filter.
+3. Run `setupReceipts` and authorize the requested Google permissions. It checks access to the configured resources and the current year's layout. If that tab exists, it adds any missing columns and removes dropdowns from its `who` column. To choose who can send receipts, add a `RECEIPT_SENDERS` script property listing the allowed From addresses, separated by commas (for example `alex@example.com, sam@example.com`). Emails from any other address are ignored. If the property isn't set, only emails from the Gmail account running the script are accepted. `setupReceipts` logs the `+hsa` address to send receipts to and the senders currently allowed. It also creates the Gmail label named in the optional `RECEIPT_LABEL` script property (default `Receipts/HSA`; use `/` for nested labels) if it's missing and adds a Gmail filter that applies that label to emails from the allowed senders to the `+hsa` address, replacing the earlier subject `hsa` filter. The importer finds receipts by address, whether or not they're in the Inbox or labeled, and labels each one with that label and `hsa-processed` once imported. Run `setupReceipts` again after changing `RECEIPT_SENDERS` to update the filter.
 4. Send yourself a **synthetic** receipt first, with a name on the first line and a sample file attached. Run `processReceipts` and check the Drive file and dated tab. Then run `installReceiptTrigger` to enable processing approximately every 15 minutes. To disable it, remove the `processReceipts` trigger from the project's **Triggers** page.
 
 ## Yearly tabs
@@ -63,8 +63,14 @@ Column names are matched case-insensitively, so your existing headers work in an
 One-time setup:
 
 1. Turn on **Google Apps Script API** at [script.google.com/home/usersettings](https://script.google.com/home/usersettings).
-2. With Node.js 20 or later, run `npm install -g @google/clasp`, `clasp login`, then `clasp create --type standalone --title "HSA Receipts" --rootDir .` in this repository. Commit the generated `.clasp.json`; it contains only the script ID.
-3. Store your clasp sign-in as a repository secret: `gh secret set CLASPRC_JSON --repo alex/hsa < ~/.clasprc.json`. It can edit your Apps Script projects, so never commit it or print it. To revoke it, remove **clasp** from [Google Account → Third-party connections](https://myaccount.google.com/connections).
+2. With Node.js 20 or later, run `npm install -g @google/clasp`, `clasp login`, then `clasp create --type standalone --title "HSA Receipts" --rootDir .` in this repository. `.clasp.json` is ignored by git; don't commit it. `clasp create` replaces `appsscript.json`, so restore it with `git checkout appsscript.json`.
+3. Store your clasp sign-in, script ID, and time zone as repository secrets. Personal settings stay out of this public repository; the workflow writes them into `.clasp.json` and `appsscript.json` when it deploys.
+   ```sh
+   gh secret set CLASPRC_JSON < ~/.clasprc.json
+   node -e "process.stdout.write(require('./.clasp.json').scriptId)" | gh secret set APPS_SCRIPT_ID
+   gh secret set APPS_SCRIPT_TIME_ZONE --body America/Chicago
+   ```
+   The clasp sign-in can edit your Apps Script projects, so never commit it or print it. To revoke it, remove **clasp** from [Google Account → Third-party connections](https://myaccount.google.com/connections).
 4. After the first deploy, open the project (`clasp open`) and complete steps 2–4 under **Set up in your Google account**. Set the IDs under **Script properties** rather than adding a script file in the editor; each deploy replaces the project's files with the ones in this repository, while script properties and triggers are kept.
 
 The workflow only uploads code. If a change to `appsscript.json` adds permissions, run any function once in the editor to approve them, or scheduled runs will fail.

@@ -6,7 +6,6 @@ on:
     paths:
       - '*.gs'
       - appsscript.json
-      - .clasp.json
       - .claspignore
       - test/**
       - .github/workflows/deploy-apps-script.yml
@@ -35,18 +34,30 @@ jobs:
       - name: Run tests
         run: node --test 'test/**/*.test.cjs'
 
-      - name: Check deploy configuration
+      # The script ID and time zone are kept in repository secrets rather than committed.
+      - name: Write deploy configuration
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          APPS_SCRIPT_ID: ${{ secrets.APPS_SCRIPT_ID }}
+          APPS_SCRIPT_TIME_ZONE: ${{ secrets.APPS_SCRIPT_TIME_ZONE }}
         run: |
-          if [ ! -f .clasp.json ]; then
-            echo "::error::.clasp.json is missing. Run 'clasp create' or 'clasp clone' locally and commit it."
+          for name in CLASPRC_JSON APPS_SCRIPT_ID APPS_SCRIPT_TIME_ZONE; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The $name repository secret is not set. See README.md."
+              exit 1
+            fi
+          done
+          if ! printf '%s' "$APPS_SCRIPT_ID" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+            echo "::error::APPS_SCRIPT_ID must be the script ID from the Apps Script project settings."
             exit 1
           fi
-          if [ -z "$CLASPRC_JSON" ]; then
-            echo "::error::The CLASPRC_JSON repository secret is not set. Add the contents of ~/.clasprc.json from 'clasp login'."
+          if [ ! -f "/usr/share/zoneinfo/$APPS_SCRIPT_TIME_ZONE" ]; then
+            echo "::error::APPS_SCRIPT_TIME_ZONE must be a time zone name such as America/Chicago."
             exit 1
           fi
+          jq -n --arg id "$APPS_SCRIPT_ID" '{scriptId: $id, rootDir: ""}' > .clasp.json
+          jq --arg zone "$APPS_SCRIPT_TIME_ZONE" '.timeZone = $zone' appsscript.json > appsscript.tmp
+          mv appsscript.tmp appsscript.json
 
       - name: Install clasp
         run: npm install --global @google/clasp@3.4.1

@@ -1,7 +1,5 @@
 const RECEIPT_ADDRESS_TAG = 'hsa';
 const IMPORTED_LABEL = 'hsa-processed';
-// Gmail nests labels with "/". A Gmail filter and the importer apply this label to receipt emails.
-const RECEIPT_LABEL = 'Receipts/HSA';
 
 function setupReceipts() {
   withReceiptLock_(() => {
@@ -11,7 +9,7 @@ function setupReceipts() {
     const allowed = receiptSenders_(senders, owner);
     const address = receiptInboxAddress_(owner);
     console.info(`Send receipts to ${address}. Accepting them from: ${[...allowed].join(', ')}`);
-    installReceiptFilter_(allowed, address, receiptLabelId_(RECEIPT_LABEL, true));
+    installReceiptFilter_(allowed, address, receiptLabelId_(receiptLabelName_(), true));
     const book = SpreadsheetApp.openById(sheetId);
     const year = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy');
     const { sheet, layout, template, copy } = planReceiptTab_(book, year);
@@ -42,7 +40,7 @@ function processReceipts() {
     const book = SpreadsheetApp.openById(sheetId);
     const root = DriveApp.getFolderById(folderId);
     const labelId = importedLabelId_();
-    const receiptLabel = receiptLabelId_(RECEIPT_LABEL, true);
+    const receiptLabel = receiptLabelId_(receiptLabelName_(), true);
     const owner = Gmail.Users.getProfile('me').emailAddress;
     const senders = receiptSenders_(senderSetting, owner);
     const address = receiptInboxAddress_(owner);
@@ -332,8 +330,14 @@ function installReceiptFilter_(senders, address, receiptLabel) {
   }
   if (!current) {
     Gmail.Users.Settings.Filters.create({ criteria, action: { addLabelIds: [receiptLabel] } }, 'me');
-    console.info(`Created a Gmail filter that labels emails sent to ${address} ${RECEIPT_LABEL}.`);
+    console.info(`Created a Gmail filter that labels emails sent to ${address} ${receiptLabelName_()}.`);
   }
+}
+
+// A Gmail filter and the importer apply this label to receipt emails. Set the RECEIPT_LABEL script
+// property to choose it; Gmail nests labels with "/".
+function receiptLabelName_() {
+  return PropertiesService.getScriptProperties().getProperty('RECEIPT_LABEL') || 'Receipts/HSA';
 }
 
 function importedLabelId_() {
